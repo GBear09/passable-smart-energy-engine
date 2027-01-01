@@ -9,7 +9,7 @@ import time
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import Event, HomeAssistant
+from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
@@ -355,6 +355,7 @@ class PassableEnergyCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self._cfg(CONF_DISHWASHER_ACTIVE_ENTITY, DEFAULT_DISHWASHER_ACTIVE_ENTITY),
         ]
 
+        @callback
         def _on_state_change(_event: Event) -> None:
             self.hass.async_create_task(self.async_request_refresh())
 

@@ -1,5 +1,8 @@
 # Changelog
 
+## v1.0.4 - 2027-01-01
+- Decorated `_on_state_change` in `coordinator.py` with `@callback` so `async_track_state_change_event` executes it on the event loop instead of an executor thread (fixing the `hass.async_create_task` thread-safety `RuntimeError`).
+
 ## v1.0.3 - 2027-01-01
 - Added `custom_components/passable_energy/brand/` (`icon.png`, `logo.png`, `dark_icon.png`, `dark_logo.png`) so Home Assistant's Marketplace and built-in brand proxy display the custom integration icon.
 
