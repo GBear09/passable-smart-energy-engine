@@ -1,5 +1,8 @@
 # Changelog
 
+## v1.0.1 - 2027-01-01
+- Replaced placeholder icon with a matching 1024×1024 dark-neon Passable Smart Engine series brand icon and logo suite (`icon.png`, `logo.png`, `brand/`, and `custom_components/passable_energy/`).
+
 ## v1.0.0 - 2027-01-01
 - Initial unified release consolidating Solar Appliance Advisor, Powerwall 3 Efficiency & Financial Mode Optimizer, Automated National Grid MA Rate R-1 & Amesbury Community Choice Tariff tracking, Local-First SPAN/Tesla telemetry, and bundled `passable-solar-flow-card` v2.0.0.
 - Persistent `.storage` ledger for 24-hour non-EV home load profile, Solcast roof calibration EMA, per-cycle Washer/Dryer/Dishwasher EMAs, billing-cycle net-import/export balance, and MA EV Off-Peak Charging credit accrual.
