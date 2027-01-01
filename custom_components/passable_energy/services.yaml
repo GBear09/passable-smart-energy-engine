@@ -1,0 +1,25 @@
+refresh_rates:
+  name: Refresh Tariff Rates
+  description: Check Colonial Power Group, Mass.gov Basic Service XLSX, and optional OpenEI API for updated utility rates.
+
+recalculate:
+  name: Recalculate Energy Plan
+  description: Force an immediate evaluation of telemetry, Solcast forecast curve, Powerwall efficiency, and mode strategy.
+
+start_appliance:
+  name: Start Appliance (Verified)
+  description: Send a 2-attempt verified Remote Start command to the LG Washer or Dryer.
+  fields:
+    appliance:
+      name: Appliance
+      description: Target appliance to start.
+      required: true
+      selector:
+        select:
+          options:
+            - washer
+            - dryer
+
+reset_billing_cycle:
+  name: Reset Billing Cycle Ledger
+  description: Reset the current billing cycle import/export and EV off-peak credit counters.

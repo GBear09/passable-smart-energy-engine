@@ -1,0 +1,39 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Set up Passable Smart Energy Engine",
+        "description": "Select your local SPAN / Tesla telemetry entities and Solcast forecast sensors. Defaults match standard SPAN + Powerwall 3 + Solcast naming.",
+        "data": {
+          "pv_power_primary": "Solar PV Power (Primary / Local)",
+          "home_power_primary": "Home Load Power (Primary / Local)",
+          "grid_power_primary": "Grid Power (Primary / Local)",
+          "battery_power_primary": "Battery Power (Primary / Local)",
+          "battery_soc_primary": "Battery SoC % (Primary / Local)",
+          "grid_status_entity": "Grid Status Entity",
+          "battery_operation_mode_entity": "Powerwall Operation Mode Select",
+          "ev_power_entity": "EV Charger Power (Local)",
+          "solcast_today_entity": "Solcast Forecast Today",
+          "solcast_remaining_entity": "Solcast Forecast Remaining",
+          "solcast_tomorrow_entity": "Solcast Forecast Tomorrow",
+          "openei_api_key": "OpenEI URDB API Key (Optional)"
+        }
+      }
+    },
+    "abort": {
+      "single_instance_allowed": "Only a single instance of Passable Smart Energy Engine is allowed."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Configure Rate Sources",
+        "data": {
+          "supply_mode": "Electricity Supply Mode",
+          "supply_source_url": "Municipal Aggregation Rate URL",
+          "openei_api_key": "OpenEI URDB API Key (Optional)"
+        }
+      }
+    }
+  }
+}

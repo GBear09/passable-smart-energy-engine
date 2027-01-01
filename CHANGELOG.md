@@ -1,0 +1,10 @@
+# Changelog
+
+## v1.0.0 - 2027-01-01
+- Initial unified release consolidating Solar Appliance Advisor, Powerwall 3 Efficiency & Financial Mode Optimizer, Automated National Grid MA Rate R-1 & Amesbury Community Choice Tariff tracking, Local-First SPAN/Tesla telemetry, and bundled `passable-solar-flow-card` v2.0.0.
+- Persistent `.storage` ledger for 24-hour non-EV home load profile, Solcast roof calibration EMA, per-cycle Washer/Dryer/Dishwasher EMAs, billing-cycle net-import/export balance, and MA EV Off-Peak Charging credit accrual.
+- Automated rate checks via Colonial Power Group (`amesbury`) and Mass.gov DPU Basic Service XLSX (plus optional OpenEI URDB API), eliminating WAF-blocked HTML scraping.
+- True Powerwall 3 AC round-trip efficiency modeling (DC pack efficiency at matched `49-51%` SoC over `>= 50 kWh` throughput combined with DC->AC inverter curve and standby tare).
+- Financial Powerwall mode optimizer supporting 1:1 monthly net-import billing vs. Schedule Z net-export credit rates with hysteresis, dwell protection, VPP/Storm Watch/outage locks, and local SPAN EV9 pause detection.
+- Strict solar appliance auto-start gating (fixing premature morning starts and blocking during EV9 charging) with updated LG 3900-series dial-first Remote Start instructions.
+- Bundled `passable-solar-flow-card` v2.0.0 with auto-registered versioned Lovelace resource and optional Energy Engine advisor strip + Solar Forecast modal enhancements.
