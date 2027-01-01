@@ -1,6 +1,6 @@
 /**
  * Passable Solar Flow Card
- * Version: 2.0.0
+ * Version: 2.1.0
  * GitHub: https://github.com/GBear09/passable-smart-energy-engine
  *
  * Ultra-low-CPU Material 3 Expressive power flow card for Home Assistant.
@@ -443,6 +443,8 @@ class PassableSolarFlowCard extends LitElement {
       "sensor.passable_smart_energy_engine_ev_off_peak_credit_cycle",
       "sensor.passable_smart_energy_engine_calibrated_solar_forecast_today",
       "sensor.passable_smart_energy_engine_powerwall_ac_efficiency",
+      "sensor.passable_smart_energy_engine_daily_non_ev_baseline_energy",
+      "sensor.passable_smart_energy_engine_typical_daily_home_energy",
       "binary_sensor.passable_smart_energy_engine_optimal_solar_window_active",
       "binary_sensor.passable_smart_energy_engine_vpp_event_active",
       "binary_sensor.passable_smart_energy_engine_ev_charging_on_peak_warning",
@@ -455,6 +457,8 @@ class PassableSolarFlowCard extends LitElement {
       "sensor.passable_energy_ev_offpeak_credit_cycle",
       "sensor.passable_energy_calibrated_forecast_today",
       "sensor.passable_energy_powerwall_ac_efficiency",
+      "sensor.passable_energy_daily_non_ev_baseline_kwh",
+      "sensor.passable_energy_typical_daily_home_kwh",
       "binary_sensor.passable_energy_optimal_window_active",
       "binary_sensor.passable_energy_vpp_event_active",
       "binary_sensor.passable_energy_ev_charging_on_peak_warning",
@@ -1776,6 +1780,26 @@ class PassableSolarFlowCard extends LitElement {
         </button>
 
         <!-- Home Node (Bottom-Center) -->
+        ${(() => {
+          const baseDailySt = this._getEngineState(
+            "sensor.passable_smart_energy_engine_daily_non_ev_baseline_energy",
+            "sensor.passable_energy_daily_non_ev_baseline_kwh"
+          );
+          const baseDailyKwh =
+            baseDailySt && _isValidNumber(baseDailySt.state) && Number(baseDailySt.state) > 0
+              ? Number(baseDailySt.state)
+              : null;
+          const homeDailyText =
+            m.homeTodayKwh !== null
+              ? baseDailyKwh !== null
+                ? `${m.homeTodayKwh.toFixed(1)}/${baseDailyKwh.toFixed(1)} kWh`
+                : `${m.homeTodayKwh.toFixed(1)} kWh`
+              : "";
+          const homeDailyTitle =
+            m.homeTodayKwh !== null && baseDailyKwh !== null
+              ? `Today: ${m.homeTodayKwh.toFixed(1)} kWh · Base daily load: ${baseDailyKwh.toFixed(1)} kWh (excl. EV & laundry/DW)`
+              : "";
+          return html`
         <button
           type="button"
           class="flow-node node-home ${homeActive ? "is-active" : ""} ${hasFlankers ? "has-branches" : ""}"
@@ -1790,8 +1814,8 @@ class PassableSolarFlowCard extends LitElement {
             <span class="node-label home-text"><ha-icon icon="mdi:home-lightning-bolt"></ha-icon>${hasFlankers ? "Home" : "Home Load"}</span>
             ${branchData.overflow > 0
               ? html`<span class="overflow-chip tabular">+${branchData.overflow}</span>`
-              : !hasFlankers && m.homeTodayKwh !== null
-              ? html`<span class="node-meta tabular">${m.homeTodayKwh.toFixed(1)} kWh</span>`
+              : !hasFlankers && homeDailyText
+              ? html`<span class="node-meta tabular" title="${homeDailyTitle}">${homeDailyText}</span>`
               : ""}
           </div>
           <div class="node-value tabular">${_fmtKw(m.homeKw, false, dec)}</div>
@@ -1814,10 +1838,11 @@ class PassableSolarFlowCard extends LitElement {
                 </div>
               `
             : ""}
-          ${hasFlankers && m.homeTodayKwh !== null
-            ? html`<div class="node-sub tabular">${m.homeTodayKwh.toFixed(1)} kWh</div>`
+          ${hasFlankers && homeDailyText
+            ? html`<div class="node-sub tabular" title="${homeDailyTitle}">${homeDailyText}</div>`
             : ""}
-        </button>
+        </button>`;
+        })()}
 
         <!-- Active Load Branch Nodes -->
         ${bCount >= 1 ? this._renderBranchNode(branches[0], "branch-left", branchAccent(branches[0], 0)) : ""}
@@ -2327,11 +2352,27 @@ class PassableSolarFlowCard extends LitElement {
       "sensor.passable_smart_energy_engine_optimal_solar_window_end",
       "sensor.passable_energy_optimal_window_end"
     );
-    if (!stratSt && !calFcSt && !cycleSt) return "";
+    const baseDailySt = this._getEngineState(
+      "sensor.passable_smart_energy_engine_daily_non_ev_baseline_energy",
+      "sensor.passable_energy_daily_non_ev_baseline_kwh"
+    );
+    const typicalDailySt = this._getEngineState(
+      "sensor.passable_smart_energy_engine_typical_daily_home_energy",
+      "sensor.passable_energy_typical_daily_home_kwh"
+    );
+    if (!stratSt && !calFcSt && !cycleSt && !baseDailySt && !typicalDailySt) return "";
 
     const wStart = this._fmtIsoTimeShort(winStartSt?.state);
     const wEnd = this._fmtIsoTimeShort(winEndSt?.state);
     const calFactor = calFcSt?.attributes?.calibration_factor;
+    const baseKwh = baseDailySt && _isValidNumber(baseDailySt.state) ? Number(baseDailySt.state) : null;
+    const typKwh = typicalDailySt && _isValidNumber(typicalDailySt.state) ? Number(typicalDailySt.state) : null;
+    const rawLaundry =
+      typicalDailySt?.attributes?.laundry_day_kwh ?? baseDailySt?.attributes?.laundry_day_daily_kwh;
+    const laundryKwh = rawLaundry !== undefined && rawLaundry !== null && _isValidNumber(rawLaundry) ? Number(rawLaundry) : null;
+    const todayDiscRaw =
+      typicalDailySt?.attributes?.today_discretionary_kwh ?? baseDailySt?.attributes?.today_discretionary_kwh;
+    const todayDiscKwh = todayDiscRaw !== undefined && todayDiscRaw !== null && _isValidNumber(todayDiscRaw) ? Number(todayDiscRaw) : 0;
 
     return html`
       <div class="engine-modal-box">
@@ -2348,6 +2389,12 @@ class PassableSolarFlowCard extends LitElement {
             : ""}
           ${calFcSt && _isValidNumber(calFcSt.state)
             ? html`<div class="engine-row"><span>Calibrated Today</span><strong>${Number(calFcSt.state).toFixed(1)} kWh${calFactor ? ` (${Math.round(Number(calFactor) * 100)}%)` : ""}</strong></div>`
+            : ""}
+          ${baseKwh !== null
+            ? html`<div class="engine-row" title="Rolling 24-hour base home load excluding EV9, dryer, washer, and dishwasher"><span>Daily Home Base</span><strong>${baseKwh.toFixed(1)} kWh</strong></div>`
+            : ""}
+          ${typKwh !== null
+            ? html`<div class="engine-row" title="Typical non-EV day vs. laundry day average${todayDiscKwh > 0.05 ? ` · Today's laundry/DW: ${todayDiscKwh.toFixed(1)} kWh` : ""}"><span>Typical / Laundry Day</span><strong>${typKwh.toFixed(1)}${laundryKwh !== null ? ` / ${laundryKwh.toFixed(1)}` : ""} kWh</strong></div>`
             : ""}
           ${cycleSt && _isValidNumber(cycleSt.state)
             ? html`<div class="engine-row"><span>Billing Cycle Net</span><strong>${Number(cycleSt.state).toFixed(0)} kWh (${cycleSt.attributes?.billing_regime || "—"})</strong></div>`

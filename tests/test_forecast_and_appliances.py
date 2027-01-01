@@ -20,11 +20,15 @@ from custom_components.passable_energy.appliances import (
     should_auto_start_appliance,
     update_appliance_cycle_ledger,
 )
+from custom_components.passable_energy.const import DEFAULT_HOURLY_LOAD_KWH
+from custom_components.passable_energy.coordinator import (
+    update_daily_usage_and_hourly_base,
+)
 from custom_components.passable_energy.forecast import (
     analyze_solcast_curve,
     update_solcast_calibration,
 )
-from custom_components.passable_energy.storage import get_default_ledger
+from custom_components.passable_energy.storage import EnergyStorage, get_default_ledger
 
 
 class TestForecastAndAppliances(unittest.TestCase):
@@ -154,6 +158,102 @@ class TestForecastAndAppliances(unittest.TestCase):
         self.assertAlmostEqual(cal["ratio"], 0.842, places=3)
         # Calling again same night must not double-count
         self.assertFalse(update_solcast_calibration(cal, night, 15.0, 12.0))
+
+    def test_hourly_base_excludes_ev_and_discretionary_appliances(self) -> None:
+        t1 = datetime.datetime(2027, 1, 1, 12, 5, tzinfo=self.tz)
+        t2 = datetime.datetime(2027, 1, 1, 13, 5, tzinfo=self.tz)
+        prev_bin = float(self.ledger["hourly_load_kwh"][12])
+
+        _, dirty1 = update_daily_usage_and_hourly_base(
+            self.ledger,
+            t1,
+            home_today=5.0,
+            ev_wh=100000.0,
+            dryer_wh=50000.0,
+            washer_wh=10000.0,
+            dishwasher_wh=20000.0,
+        )
+        self.assertTrue(dirty1)
+
+        # +11.7 kWh home delta = 7.0 EV + 3.0 dryer + 0.0 washer + 1.0 DW + 0.7 base
+        summary, dirty2 = update_daily_usage_and_hourly_base(
+            self.ledger,
+            t2,
+            home_today=16.7,
+            ev_wh=107000.0,
+            dryer_wh=53000.0,
+            washer_wh=10000.0,
+            dishwasher_wh=21000.0,
+        )
+        self.assertTrue(dirty2)
+        expected_bin = round(0.08 * 0.7 + 0.92 * prev_bin, 3)
+        self.assertAlmostEqual(self.ledger["hourly_load_kwh"][12], expected_bin, places=3)
+        self.assertAlmostEqual(summary["today_discretionary_kwh"], 4.0, places=2)
+        self.assertTrue(summary["is_laundry_day_today"])
+
+    def test_daily_usage_classifies_laundry_vs_non_laundry_days(self) -> None:
+        d1 = datetime.datetime(2027, 1, 1, 8, 0, tzinfo=self.tz)
+        d1_late = datetime.datetime(2027, 1, 1, 23, 50, tzinfo=self.tz)
+        d2 = datetime.datetime(2027, 1, 2, 0, 5, tzinfo=self.tz)
+        d2_late = datetime.datetime(2027, 1, 2, 23, 50, tzinfo=self.tz)
+        d3 = datetime.datetime(2027, 1, 3, 0, 5, tzinfo=self.tz)
+
+        start_typical = float(self.ledger["daily_usage"]["typical_non_ev_kwh"])
+        start_laundry = float(self.ledger["daily_usage"]["laundry_day_kwh"])
+        start_non_laundry = float(self.ledger["daily_usage"]["non_laundry_day_kwh"])
+
+        # Day 1: Laundry day (dryer +2.8 kWh, EV +10 kWh, total home 31.0 -> non-EV 21.0)
+        update_daily_usage_and_hourly_base(
+            self.ledger, d1, home_today=5.0, ev_wh=0.0, dryer_wh=0.0, washer_wh=0.0, dishwasher_wh=0.0
+        )
+        update_daily_usage_and_hourly_base(
+            self.ledger, d1_late, home_today=31.0, ev_wh=10000.0, dryer_wh=2800.0, washer_wh=200.0, dishwasher_wh=0.0
+        )
+        # Rollover to Day 2 -> finalizes Day 1 as laundry day
+        update_daily_usage_and_hourly_base(
+            self.ledger, d2, home_today=0.2, ev_wh=10000.0, dryer_wh=2800.0, washer_wh=200.0, dishwasher_wh=0.0
+        )
+        du = self.ledger["daily_usage"]
+        self.assertEqual(du["samples_total"], 1)
+        self.assertEqual(du["samples_laundry"], 1)
+        self.assertEqual(du["samples_non_laundry"], 0)
+        self.assertEqual(du["last_day_type"], "laundry")
+        self.assertAlmostEqual(du["typical_non_ev_kwh"], round(0.12 * 21.0 + 0.88 * start_typical, 2), places=2)
+        self.assertAlmostEqual(du["laundry_day_kwh"], round(0.15 * 21.0 + 0.85 * start_laundry, 2), places=2)
+        self.assertAlmostEqual(du["non_laundry_day_kwh"], start_non_laundry, places=2)
+
+        # Day 2: Non-laundry day (no dryer/washer, total home 14.0 -> non-EV 14.0)
+        update_daily_usage_and_hourly_base(
+            self.ledger, d2_late, home_today=14.0, ev_wh=10000.0, dryer_wh=2800.0, washer_wh=200.0, dishwasher_wh=0.0
+        )
+        # Rollover to Day 3 -> finalizes Day 2 as non-laundry day
+        update_daily_usage_and_hourly_base(
+            self.ledger, d3, home_today=0.1, ev_wh=10000.0, dryer_wh=2800.0, washer_wh=200.0, dishwasher_wh=0.0
+        )
+        self.assertEqual(du["samples_total"], 2)
+        self.assertEqual(du["samples_laundry"], 1)
+        self.assertEqual(du["samples_non_laundry"], 1)
+        self.assertEqual(du["last_day_type"], "non_laundry")
+        self.assertAlmostEqual(du["non_laundry_day_kwh"], round(0.15 * 14.0 + 0.85 * start_non_laundry, 2), places=2)
+
+    def test_base_profile_v2_migration_runs_once(self) -> None:
+        import asyncio
+
+        async def _run() -> None:
+            store = EnergyStorage(None)
+            legacy_bins = [0.88] * 24
+            store._store._data = {"hourly_load_kwh": legacy_bins}
+            await store.async_load()
+            self.assertEqual(store.data["hourly_load_kwh"], list(DEFAULT_HOURLY_LOAD_KWH))
+            self.assertTrue(store.data["daily_usage"]["base_profile_migrated_v2"])
+
+            # Subsequent learned edit persists across reload
+            store.data["hourly_load_kwh"][10] = 0.51
+            await store.async_save(force=True)
+            await store.async_load()
+            self.assertAlmostEqual(store.data["hourly_load_kwh"][10], 0.51, places=3)
+
+        asyncio.run(_run())
 
 
 if __name__ == "__main__":

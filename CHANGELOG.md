@@ -1,5 +1,14 @@
 # Changelog
 
+## v1.1.0 - 2027-01-01
+- **Base Load vs. Typical & Laundry Day Tracking:**
+  - Updated `hourly_load_kwh` base load learning to subtract **EV9, Dryer, Washer, and Dishwasher** deltas (keeping daily cooking & seasonal HVAC inside the base) so laundry/dishwasher runs no longer inflate base load or under-estimate Daytime Solar Surplus.
+  - Replaced legacy `21.1 kWh/day` winter seed with the measured ~`15.7 kWh/day` 24-hour winter base shape (one-time `base_profile_migrated_v2` storage migration).
+  - Added rolling **Typical Non-EV Day**, **Laundry Day**, and **Non-Laundry Day** daily EMAs and exposed them on `sensor.passable_smart_energy_engine_typical_daily_home_energy` plus attributes on `sensor.passable_smart_energy_engine_daily_non_ev_baseline_energy`.
+- **Bundled `passable-solar-flow-card` v2.1.0:**
+  - Main Home node now displays compact `Today / Base` (e.g. `12.4/15.7 kWh`) when the engine is loaded.
+  - Solar Forecast modal `Smart Energy Engine` box now includes **Daily Home Base** and **Typical / Laundry Day** rows.
+
 ## v1.0.4 - 2027-01-01
 - Decorated `_on_state_change` in `coordinator.py` with `@callback` so `async_track_state_change_event` executes it on the event loop instead of an executor thread (fixing the `hass.async_create_task` thread-safety `RuntimeError`).
 

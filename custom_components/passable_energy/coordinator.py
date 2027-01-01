@@ -102,6 +102,8 @@ from .const import (
     DEFAULT_HOME_POWER_PRIMARY,
     DEFAULT_MODE_HYSTERESIS_USD,
     DEFAULT_MODE_MIN_DWELL_SECONDS,
+    DEFAULT_LAUNDRY_DAY_DAILY_KWH,
+    DEFAULT_NON_LAUNDRY_DAY_DAILY_KWH,
     DEFAULT_NOTIFICATION_SCRIPT,
     DEFAULT_NOTIFICATION_TARGET,
     DEFAULT_PV_POWER_FALLBACK,
@@ -112,6 +114,7 @@ from .const import (
     DEFAULT_SOLCAST_TODAY_ENTITY,
     DEFAULT_SOLCAST_TOMORROW_ENTITY,
     DEFAULT_STORM_WATCH_ENTITY,
+    DEFAULT_TYPICAL_NON_EV_DAILY_KWH,
     DEFAULT_VPP_HOLD_SECONDS,
     DEFAULT_VPP_MIN_DISCHARGE_KW,
     DEFAULT_VPP_MIN_EXPORT_KW,
@@ -121,6 +124,8 @@ from .const import (
     DEFAULT_WASHER_REMOTE_START_ENTITY,
     DEFAULT_WASHER_STATUS_ENTITY,
     DOMAIN,
+    LAUNDRY_DAY_MIN_DRYER_KWH,
+    LAUNDRY_DAY_MIN_WASHER_KWH,
     OFF_GRID_STATES,
     TAG_DAILY_ADVISOR,
     TAG_EV_ON_PEAK,
@@ -133,6 +138,193 @@ from .storage import EnergyStorage, compute_billing_period_bounds
 from .tariff import async_check_rate_updates, compute_tariff_metrics
 
 _LOGGER = logging.getLogger(__name__)
+
+_EXCLUDED_BASE_CIRCUITS: tuple[str, ...] = ("ev9", "dryer", "washer", "dishwasher")
+
+
+def _wh_delta_kwh(current_wh: float | None, start_wh: float | None) -> float:
+    """Return non-negative kWh delta between two cumulative Wh readings."""
+    if current_wh is None or start_wh is None or current_wh < float(start_wh):
+        return 0.0
+    return (current_wh - float(start_wh)) / 1000.0
+
+
+def update_daily_usage_and_hourly_base(
+    storage_data: dict[str, Any],
+    now_local: datetime.datetime,
+    *,
+    home_today: float | None,
+    ev_wh: float | None,
+    dryer_wh: float | None,
+    washer_wh: float | None,
+    dishwasher_wh: float | None,
+) -> tuple[dict[str, Any], bool]:
+    """Update 24-hour base load EMA (excl. EV9/laundry/DW) and daily laundry vs non-laundry EMAs."""
+    dirty = False
+
+    # 1. Hourly base load EMA profile
+    ht = storage_data["hourly_tracker"]
+    hour_key = now_local.strftime("%Y-%m-%dT%H")
+    if home_today is not None:
+        if ht.get("hour_key") is None:
+            ht["hour_key"] = hour_key
+            ht["start_home_kwh"] = round(home_today, 3)
+            ht["start_ev_wh"] = round(ev_wh, 1) if ev_wh is not None else None
+            ht["start_dryer_wh"] = round(dryer_wh, 1) if dryer_wh is not None else None
+            ht["start_washer_wh"] = round(washer_wh, 1) if washer_wh is not None else None
+            ht["start_dishwasher_wh"] = round(dishwasher_wh, 1) if dishwasher_wh is not None else None
+            dirty = True
+        elif ht.get("hour_key") != hour_key:
+            prev_home = ht.get("start_home_kwh")
+            try:
+                prev_hour = int(str(ht["hour_key"]).split("T")[1])
+            except (IndexError, ValueError):
+                prev_hour = now_local.hour
+            if prev_home is not None and home_today >= float(prev_home):
+                dh = home_today - float(prev_home)
+                excluded_kwh = (
+                    _wh_delta_kwh(ev_wh, ht.get("start_ev_wh"))
+                    + _wh_delta_kwh(dryer_wh, ht.get("start_dryer_wh"))
+                    + _wh_delta_kwh(washer_wh, ht.get("start_washer_wh"))
+                    + _wh_delta_kwh(dishwasher_wh, ht.get("start_dishwasher_wh"))
+                )
+                base_kwh = max(0.1, min(6.0, dh - excluded_kwh))
+                if 0.0 < dh < 25.0:
+                    bins = storage_data["hourly_load_kwh"]
+                    alpha = 0.08
+                    bins[prev_hour] = round(
+                        alpha * base_kwh + (1.0 - alpha) * float(bins[prev_hour]), 3
+                    )
+                    dirty = True
+            ht["hour_key"] = hour_key
+            ht["start_home_kwh"] = round(home_today, 3)
+            ht["start_ev_wh"] = round(ev_wh, 1) if ev_wh is not None else None
+            ht["start_dryer_wh"] = round(dryer_wh, 1) if dryer_wh is not None else None
+            ht["start_washer_wh"] = round(washer_wh, 1) if washer_wh is not None else None
+            ht["start_dishwasher_wh"] = round(dishwasher_wh, 1) if dishwasher_wh is not None else None
+            dirty = True
+
+    # 2. Daily usage classification & rolling EMAs
+    du = storage_data.setdefault("daily_usage", {})
+    du.setdefault("typical_non_ev_kwh", DEFAULT_TYPICAL_NON_EV_DAILY_KWH)
+    du.setdefault("laundry_day_kwh", DEFAULT_LAUNDRY_DAY_DAILY_KWH)
+    du.setdefault("non_laundry_day_kwh", DEFAULT_NON_LAUNDRY_DAY_DAILY_KWH)
+
+    day_key = now_local.date().isoformat()
+    if du.get("day_key") is None:
+        du["day_key"] = day_key
+        du["day_start_ev_wh"] = round(ev_wh, 1) if ev_wh is not None else None
+        du["day_start_dryer_wh"] = round(dryer_wh, 1) if dryer_wh is not None else None
+        du["day_start_washer_wh"] = round(washer_wh, 1) if washer_wh is not None else None
+        du["day_start_dishwasher_wh"] = round(dishwasher_wh, 1) if dishwasher_wh is not None else None
+        du["day_last_home_kwh"] = round(home_today, 3) if home_today is not None else None
+        du["day_last_ev_kwh"] = 0.0
+        du["day_last_dryer_kwh"] = 0.0
+        du["day_last_washer_kwh"] = 0.0
+        du["day_last_dishwasher_kwh"] = 0.0
+        dirty = True
+    elif du.get("day_key") != day_key:
+        prev_home = du.get("day_last_home_kwh")
+        prev_ev = float(du.get("day_last_ev_kwh", 0.0))
+        prev_dryer = float(du.get("day_last_dryer_kwh", 0.0))
+        prev_washer = float(du.get("day_last_washer_kwh", 0.0))
+        if prev_home is not None and 3.0 <= float(prev_home) <= 150.0:
+            prev_non_ev = max(0.0, float(prev_home) - prev_ev)
+            if 3.0 <= prev_non_ev <= 80.0:
+                du["typical_non_ev_kwh"] = round(
+                    0.12 * prev_non_ev + 0.88 * float(du["typical_non_ev_kwh"]), 2
+                )
+                du["samples_total"] = int(du.get("samples_total", 0)) + 1
+                was_laundry = (
+                    prev_dryer >= LAUNDRY_DAY_MIN_DRYER_KWH
+                    or prev_washer >= LAUNDRY_DAY_MIN_WASHER_KWH
+                )
+                if was_laundry:
+                    du["laundry_day_kwh"] = round(
+                        0.15 * prev_non_ev + 0.85 * float(du["laundry_day_kwh"]), 2
+                    )
+                    du["samples_laundry"] = int(du.get("samples_laundry", 0)) + 1
+                    du["last_day_type"] = "laundry"
+                else:
+                    du["non_laundry_day_kwh"] = round(
+                        0.15 * prev_non_ev + 0.85 * float(du["non_laundry_day_kwh"]), 2
+                    )
+                    du["samples_non_laundry"] = int(du.get("samples_non_laundry", 0)) + 1
+                    du["last_day_type"] = "non_laundry"
+                du["last_completed_day"] = du["day_key"]
+
+        du["day_key"] = day_key
+        du["day_start_ev_wh"] = round(ev_wh, 1) if ev_wh is not None else None
+        du["day_start_dryer_wh"] = round(dryer_wh, 1) if dryer_wh is not None else None
+        du["day_start_washer_wh"] = round(washer_wh, 1) if washer_wh is not None else None
+        du["day_start_dishwasher_wh"] = round(dishwasher_wh, 1) if dishwasher_wh is not None else None
+        du["day_last_home_kwh"] = round(home_today, 3) if home_today is not None else None
+        du["day_last_ev_kwh"] = 0.0
+        du["day_last_dryer_kwh"] = 0.0
+        du["day_last_washer_kwh"] = 0.0
+        du["day_last_dishwasher_kwh"] = 0.0
+        dirty = True
+
+    # Late-boot initialization for any Wh baseline that was unavailable at midnight/boot
+    for key, val in (
+        ("day_start_ev_wh", ev_wh),
+        ("day_start_dryer_wh", dryer_wh),
+        ("day_start_washer_wh", washer_wh),
+        ("day_start_dishwasher_wh", dishwasher_wh),
+    ):
+        if du.get(key) is None and val is not None:
+            du[key] = round(val, 1)
+            dirty = True
+
+    today_ev_kwh = _wh_delta_kwh(ev_wh, du.get("day_start_ev_wh"))
+    today_dryer_kwh = _wh_delta_kwh(dryer_wh, du.get("day_start_dryer_wh"))
+    today_washer_kwh = _wh_delta_kwh(washer_wh, du.get("day_start_washer_wh"))
+    today_dishwasher_kwh = _wh_delta_kwh(dishwasher_wh, du.get("day_start_dishwasher_wh"))
+
+    if home_today is not None:
+        du["day_last_home_kwh"] = round(home_today, 3)
+    du["day_last_ev_kwh"] = round(today_ev_kwh, 3)
+    du["day_last_dryer_kwh"] = round(today_dryer_kwh, 3)
+    du["day_last_washer_kwh"] = round(today_washer_kwh, 3)
+    du["day_last_dishwasher_kwh"] = round(today_dishwasher_kwh, 3)
+
+    base_daily_kwh = round(sum(float(x) for x in storage_data["hourly_load_kwh"]), 2)
+    typical_non_ev_kwh = round(float(du["typical_non_ev_kwh"]), 2)
+    laundry_day_kwh = round(float(du["laundry_day_kwh"]), 2)
+    non_laundry_day_kwh = round(float(du["non_laundry_day_kwh"]), 2)
+    today_discretionary_kwh = round(today_dryer_kwh + today_washer_kwh + today_dishwasher_kwh, 2)
+    today_non_ev_kwh = (
+        round(max(0.0, home_today - today_ev_kwh), 2) if home_today is not None else None
+    )
+    today_base_kwh = (
+        round(max(0.0, today_non_ev_kwh - today_discretionary_kwh), 2)
+        if today_non_ev_kwh is not None
+        else None
+    )
+    is_laundry_day_today = (
+        today_dryer_kwh >= LAUNDRY_DAY_MIN_DRYER_KWH
+        or today_washer_kwh >= LAUNDRY_DAY_MIN_WASHER_KWH
+    )
+
+    summary = {
+        "base_daily_kwh": base_daily_kwh,
+        "typical_non_ev_kwh": typical_non_ev_kwh,
+        "laundry_day_kwh": laundry_day_kwh,
+        "non_laundry_day_kwh": non_laundry_day_kwh,
+        "laundry_day_delta_kwh": round(laundry_day_kwh - non_laundry_day_kwh, 2),
+        "today_non_ev_kwh": today_non_ev_kwh,
+        "today_base_kwh": today_base_kwh,
+        "today_discretionary_kwh": today_discretionary_kwh,
+        "today_ev_kwh": round(today_ev_kwh, 2),
+        "is_laundry_day_today": is_laundry_day_today,
+        "excluded_circuits": list(_EXCLUDED_BASE_CIRCUITS),
+        "samples_total": int(du.get("samples_total", 0)),
+        "samples_laundry": int(du.get("samples_laundry", 0)),
+        "samples_non_laundry": int(du.get("samples_non_laundry", 0)),
+        "last_completed_day": du.get("last_completed_day"),
+        "last_day_type": du.get("last_day_type"),
+    }
+    return summary, dirty
 
 
 def evaluate_powerwall_strategy(
@@ -613,40 +805,6 @@ class PassableEnergyCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     self.storage.mark_dirty()
             bc["last_ev_wh"] = round(ev_wh, 1)
 
-        # Hourly non-EV load EMA profile
-        ht = self.storage.data["hourly_tracker"]
-        hour_key = now_local.strftime("%Y-%m-%dT%H")
-        if home_today is not None:
-            if ht.get("hour_key") is None:
-                ht["hour_key"] = hour_key
-                ht["start_home_kwh"] = round(home_today, 3)
-                ht["start_ev_wh"] = round(ev_wh, 1) if ev_wh is not None else None
-            elif ht.get("hour_key") != hour_key:
-                prev_home = ht.get("start_home_kwh")
-                prev_ev = ht.get("start_ev_wh")
-                try:
-                    prev_hour = int(str(ht["hour_key"]).split("T")[1])
-                except (IndexError, ValueError):
-                    prev_hour = now_local.hour
-                if prev_home is not None and home_today >= float(prev_home):
-                    dh = home_today - float(prev_home)
-                    dev = (
-                        max(0.0, (ev_wh - float(prev_ev)) / 1000.0)
-                        if ev_wh is not None and prev_ev is not None and ev_wh >= float(prev_ev)
-                        else 0.0
-                    )
-                    non_ev_kwh = max(0.1, min(6.0, dh - dev))
-                    if 0.0 < dh < 25.0:
-                        bins = self.storage.data["hourly_load_kwh"]
-                        alpha = 0.08
-                        bins[prev_hour] = round(
-                            alpha * non_ev_kwh + (1.0 - alpha) * float(bins[prev_hour]), 3
-                        )
-                        self.storage.mark_dirty()
-                ht["hour_key"] = hour_key
-                ht["start_home_kwh"] = round(home_today, 3)
-                ht["start_ev_wh"] = round(ev_wh, 1) if ev_wh is not None else None
-
     async def _async_update_data(self) -> dict[str, Any]:
         """Main periodic & event-driven evaluation pass."""
         now_local = dt_util.now()
@@ -748,7 +906,17 @@ class PassableEnergyCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         ):
             self.storage.mark_dirty()
 
-        # 5. Tariff & billing cycle accounting
+        # 5. Tariff, billing cycle, hourly base load (excl. EV/laundry/DW), and daily usage tracking
+        dryer_wh = self._read_energy_wh(
+            self._cfg(CONF_DRYER_ENERGY_ENTITY, DEFAULT_DRYER_ENERGY_ENTITY)
+        )
+        washer_wh = self._read_energy_wh(
+            self._cfg(CONF_WASHER_ENERGY_ENTITY, DEFAULT_WASHER_ENERGY_ENTITY)
+        )
+        dishwasher_wh = self._read_energy_wh(
+            self._cfg(CONF_DISHWASHER_ENERGY_ENTITY, DEFAULT_DISHWASHER_ENERGY_ENTITY)
+        )
+
         settings = self.storage.data["settings"]
         tariffs = self.storage.data["tariffs"]
         bc = self.storage.data["billing_cycle"]
@@ -768,6 +936,17 @@ class PassableEnergyCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             provisional_tariff["ev_offpeak_active"],
             provisional_tariff["ev_offpeak_credit_rate"],
         )
+        daily_usage_summary, du_dirty = update_daily_usage_and_hourly_base(
+            self.storage.data,
+            now_local,
+            home_today=home_today,
+            ev_wh=ev_energy_wh,
+            dryer_wh=dryer_wh,
+            washer_wh=washer_wh,
+            dishwasher_wh=dishwasher_wh,
+        )
+        if du_dirty:
+            self.storage.mark_dirty()
         tariff_data = compute_tariff_metrics(
             tariffs,
             bc,
@@ -778,16 +957,16 @@ class PassableEnergyCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # 6. Appliance cycle kWh & duration learning
         now_epoch = now_ts
         app_ledger = self.storage.data["appliances"]
-        for name, energy_eid in (
-            ("dryer", self._cfg(CONF_DRYER_ENERGY_ENTITY, DEFAULT_DRYER_ENERGY_ENTITY)),
-            ("washer", self._cfg(CONF_WASHER_ENERGY_ENTITY, DEFAULT_WASHER_ENERGY_ENTITY)),
-            ("dishwasher", self._cfg(CONF_DISHWASHER_ENERGY_ENTITY, DEFAULT_DISHWASHER_ENERGY_ENTITY)),
+        for name, energy_wh in (
+            ("dryer", dryer_wh),
+            ("washer", washer_wh),
+            ("dishwasher", dishwasher_wh),
         ):
             if update_appliance_cycle_ledger(
                 app_ledger,
                 name,
                 self._is_appliance_active(name),
-                self._read_energy_wh(energy_eid),
+                energy_wh,
                 now_epoch,
             ):
                 self.storage.mark_dirty()
@@ -979,6 +1158,7 @@ class PassableEnergyCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 "last_updated": eff_ledger.get("last_updated"),
             },
             "forecast": forecast_data,
+            "daily_usage": daily_usage_summary,
             "appliances": {
                 k: {
                     "avg_kwh": float(v.get("avg_kwh", 0.0)),

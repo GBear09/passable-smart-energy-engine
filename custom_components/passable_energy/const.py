@@ -196,14 +196,20 @@ DEFAULT_DISHWASHER_CYCLE_KWH = 0.940
 DEFAULT_DISHWASHER_CYCLE_MIN = 135.0
 DEFAULT_DISHWASHER_MIN_VALID_KWH = 0.15
 
-# Default 24-hour non-EV home load profile (~20.4 kWh/day)
+# Default 24-hour base home load profile (~15.7 kWh/day, excl. EV9, dryer, washer, dishwasher)
 DEFAULT_HOURLY_LOAD_KWH: list[float] = [
-    0.55, 0.55, 0.55, 0.55, 0.55, 0.55,  # 00-05 overnight
-    0.95, 0.95, 0.95,                    # 06-08 morning
-    0.85, 0.85, 0.85, 0.85, 0.85, 0.85, 0.85,  # 09-15 midday
-    1.25, 1.25, 1.25, 1.25, 1.25, 1.25,  # 16-21 evening peak
-    0.75, 0.75,                          # 22-23 wind-down
+    0.38, 0.36, 0.37, 0.36, 0.60, 0.82,  # 00-05 overnight & pre-dawn
+    0.96, 0.94, 0.80,                    # 06-08 morning
+    0.64, 0.78, 0.78, 0.64, 0.84, 0.76, 0.72,  # 09-15 midday
+    0.88, 0.96, 0.55, 0.52, 0.56, 0.58,  # 16-21 dinner & evening
+    0.48, 0.40,                          # 22-23 wind-down
 ]
+
+DEFAULT_TYPICAL_NON_EV_DAILY_KWH = 18.4
+DEFAULT_LAUNDRY_DAY_DAILY_KWH = 19.8
+DEFAULT_NON_LAUNDRY_DAY_DAILY_KWH = 15.5
+LAUNDRY_DAY_MIN_DRYER_KWH = 0.5
+LAUNDRY_DAY_MIN_WASHER_KWH = 0.15
 
 DEFAULT_SOLCAST_CALIBRATION_RATIO = 0.85
 SOLCAST_CALIBRATION_MIN = 0.55

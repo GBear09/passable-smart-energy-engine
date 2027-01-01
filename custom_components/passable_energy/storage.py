@@ -23,10 +23,13 @@ from .const import (
     DEFAULT_DRYER_CYCLE_MIN,
     DEFAULT_HOURLY_LOAD_KWH,
     DEFAULT_IDLE_TARE_W,
+    DEFAULT_LAUNDRY_DAY_DAILY_KWH,
     DEFAULT_METER_READ_DAY,
+    DEFAULT_NON_LAUNDRY_DAY_DAILY_KWH,
     DEFAULT_SOLCAST_CALIBRATION_RATIO,
     DEFAULT_SUPPLY_RATE,
     DEFAULT_SUPPLY_TERM,
+    DEFAULT_TYPICAL_NON_EV_DAILY_KWH,
     DEFAULT_WASHER_CYCLE_KWH,
     DEFAULT_WASHER_CYCLE_MIN,
     STORAGE_KEY,
@@ -68,6 +71,30 @@ def get_default_ledger(now_local: datetime.datetime | None = None) -> dict[str, 
             "hour_key": None,
             "start_home_kwh": None,
             "start_ev_wh": None,
+            "start_dryer_wh": None,
+            "start_washer_wh": None,
+            "start_dishwasher_wh": None,
+        },
+        "daily_usage": {
+            "typical_non_ev_kwh": DEFAULT_TYPICAL_NON_EV_DAILY_KWH,
+            "laundry_day_kwh": DEFAULT_LAUNDRY_DAY_DAILY_KWH,
+            "non_laundry_day_kwh": DEFAULT_NON_LAUNDRY_DAY_DAILY_KWH,
+            "samples_total": 0,
+            "samples_laundry": 0,
+            "samples_non_laundry": 0,
+            "day_key": None,
+            "day_start_ev_wh": None,
+            "day_start_dryer_wh": None,
+            "day_start_washer_wh": None,
+            "day_start_dishwasher_wh": None,
+            "day_last_home_kwh": None,
+            "day_last_ev_kwh": 0.0,
+            "day_last_dryer_kwh": 0.0,
+            "day_last_washer_kwh": 0.0,
+            "day_last_dishwasher_kwh": 0.0,
+            "last_completed_day": None,
+            "last_day_type": None,
+            "base_profile_migrated_v2": False,
         },
         "solcast_calibration": {
             "ratio": DEFAULT_SOLCAST_CALIBRATION_RATIO,
@@ -195,7 +222,13 @@ class EnergyStorage:
             bins = self.data.get("hourly_load_kwh")
             if not isinstance(bins, list) or len(bins) != 24:
                 self.data["hourly_load_kwh"] = list(DEFAULT_HOURLY_LOAD_KWH)
+            du = self.data.setdefault("daily_usage", {})
+            if not du.get("base_profile_migrated_v2"):
+                self.data["hourly_load_kwh"] = list(DEFAULT_HOURLY_LOAD_KWH)
+                du["base_profile_migrated_v2"] = True
+                self._dirty = True
         else:
+            defaults["daily_usage"]["base_profile_migrated_v2"] = True
             self.data = defaults
             self._dirty = True
         return self.data
