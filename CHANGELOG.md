@@ -1,5 +1,8 @@
 # Changelog
 
+## v1.0.3 - 2027-01-01
+- Added `custom_components/passable_energy/brand/` (`icon.png`, `logo.png`, `dark_icon.png`, `dark_logo.png`) so Home Assistant's Marketplace and built-in brand proxy display the custom integration icon.
+
 ## v1.0.2 - 2027-01-01
 - Changed `billing_cycle_net_kwh` (`sensor.passable_smart_energy_engine_billing_cycle_net_energy`) `state_class` from `SensorStateClass.MEASUREMENT` to `SensorStateClass.TOTAL` to resolve the Home Assistant `energy` device class validation warning.
 
