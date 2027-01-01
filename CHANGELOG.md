@@ -1,5 +1,8 @@
 # Changelog
 
+## v1.0.2 - 2027-01-01
+- Changed `billing_cycle_net_kwh` (`sensor.passable_smart_energy_engine_billing_cycle_net_energy`) `state_class` from `SensorStateClass.MEASUREMENT` to `SensorStateClass.TOTAL` to resolve the Home Assistant `energy` device class validation warning.
+
 ## v1.0.1 - 2027-01-01
 - Replaced placeholder icon with a matching 1024×1024 dark-neon Passable Smart Engine series brand icon and logo suite (`icon.png`, `logo.png`, `brand/`, and `custom_components/passable_energy/`).
 
