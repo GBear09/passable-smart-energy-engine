@@ -187,7 +187,7 @@ def get_default_ledger(now_local: datetime.datetime | None = None) -> dict[str, 
         "settings": {
             "auto_optimize_powerwall": True,
             "pause_powerwall_for_ev": True,
-            "calibrate_solcast_forecast": True,
+            "calibrate_solar_forecast": False,
             "daily_advisor_notifications": True,
             "auto_start_washer": True,
             "auto_start_dryer": True,
@@ -238,6 +238,15 @@ class EnergyStorage:
             if not du.get("base_profile_migrated_v2"):
                 self.data["hourly_load_kwh"] = list(DEFAULT_HOURLY_LOAD_KWH)
                 du["base_profile_migrated_v2"] = True
+                self._dirty = True
+            loaded_settings = loaded.get("settings") if isinstance(loaded.get("settings"), dict) else {}
+            settings = self.data.setdefault("settings", {})
+            if "calibrate_solcast_forecast" in loaded_settings and "calibrate_solar_forecast" not in loaded_settings:
+                settings["calibrate_solar_forecast"] = bool(loaded_settings["calibrate_solcast_forecast"])
+                settings.pop("calibrate_solcast_forecast", None)
+                self._dirty = True
+            elif "calibrate_solcast_forecast" in settings:
+                settings.pop("calibrate_solcast_forecast", None)
                 self._dirty = True
         else:
             defaults["daily_usage"]["base_profile_migrated_v2"] = True

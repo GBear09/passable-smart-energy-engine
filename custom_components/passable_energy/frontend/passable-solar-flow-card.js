@@ -1,6 +1,6 @@
 /**
  * Passable Solar Flow Card
- * Version: 2.2.0
+ * Version: 2.3.0
  * GitHub: https://github.com/GBear09/passable-smart-energy-engine
  *
  * Ultra-low-CPU Material 3 Expressive power flow card for Home Assistant.
@@ -194,6 +194,8 @@ class PassableSolarFlowCard extends LitElement {
       solar_forecast_tomorrow_entity: "sensor.helios_forecast_energy_day_2",
       battery_power_entity: "sensor.my_home_battery_power",
       battery_soc_entity: "sensor.my_home_percentage_charged",
+      battery_charged_today_entity: "sensor.my_home_battery_charged",
+      battery_discharged_today_entity: "sensor.my_home_battery_discharged",
       battery_capacity_kwh: 13.5,
       battery_invert_sign: false,
       grid_power_entity: "sensor.my_home_grid_power",
@@ -205,6 +207,9 @@ class PassableSolarFlowCard extends LitElement {
       show_cost: true,
       show_forecast: true,
       show_advisor_strip: true,
+      show_timeframe_bar: true,
+      sort_load_groups: true,
+      auto_branch_sub_indicators: true,
       forecast_position: "inline",
       show_load_groups: true,
       load_groups_layout: "grid",
@@ -232,6 +237,9 @@ class PassableSolarFlowCard extends LitElement {
       _forecastData: { state: true },
       _forecastHoverIdx: { state: true },
       _forecastDay: { state: true },
+      _timeframe: { state: true },
+      _smoothWindowSec: { state: true },
+      _energyStats: { state: true },
     };
   }
 
@@ -241,6 +249,11 @@ class PassableSolarFlowCard extends LitElement {
     this._lastRenderTs = 0;
     this._trackedEntities = [];
     this._prevSnapshots = new Map();
+    this._powerRing = [];
+    this._timeframe = "live";
+    this._smoothWindowSec = 0;
+    this._energyStats = {};
+    this._energyReqId = 0;
     this._forecastModalOpen = false;
     this._forecastModalClosing = false;
     this._closeModalTimer = null;
@@ -338,12 +351,17 @@ class PassableSolarFlowCard extends LitElement {
       home_tolerance_w: 10,
       min_update_interval_ms: 1000,
       battery_capacity_kwh: 13.5,
+      battery_charged_today_entity: "sensor.my_home_battery_charged",
+      battery_discharged_today_entity: "sensor.my_home_battery_discharged",
       battery_invert_sign: false,
       grid_invert_sign: false,
       show_self_powered: true,
       show_cost: true,
       show_forecast: true,
       show_advisor_strip: true,
+      show_timeframe_bar: true,
+      sort_load_groups: true,
+      auto_branch_sub_indicators: true,
       forecast_position: "inline",
       show_load_groups: true,
       load_groups_layout: "grid",
@@ -425,10 +443,16 @@ class PassableSolarFlowCard extends LitElement {
       } else if (a.secondary_info?.entity) {
         set.add(a.secondary_info.entity);
       }
+      if (a.progress_entity) set.add(a.progress_entity);
       for (const cond of a.visibility || []) {
         const ce = cond.entity || cond.entity_id;
         if (ce) set.add(ce);
       }
+    }
+    if (c.auto_branch_sub_indicators !== false) {
+      set.add("sensor.ev9_ev_battery_level");
+      set.add("sensor.dryer_remaining_time");
+      set.add("sensor.washer_remaining_time");
     }
     if (c.auxiliary?.entity) set.add(c.auxiliary.entity);
     set.add("sun.sun");
@@ -577,16 +601,68 @@ class PassableSolarFlowCard extends LitElement {
       : Math.max(0, solarKw + battDischargingKw - battChargingKw + gridImportKw - gridExportKw);
     if (homeKw < homeTolKw) homeKw = 0;
 
+    // Record raw power sample into lightweight ring buffer for optional 2m/15m smoothing
+    const nowTs = Date.now();
+    if (!this._powerRing) this._powerRing = [];
+    const lastSample = this._powerRing.length > 0 ? this._powerRing[this._powerRing.length - 1] : null;
+    if (!lastSample || nowTs - lastSample.ts >= 1500) {
+      this._powerRing.push({
+        ts: nowTs,
+        solarKw,
+        battChargingKw,
+        battDischargingKw,
+        gridImportKw,
+        gridExportKw,
+        homeKw,
+      });
+      const cutoff900 = nowTs - 900000;
+      while (this._powerRing.length > 0 && (this._powerRing[0].ts < cutoff900 || this._powerRing.length > 600)) {
+        this._powerRing.shift();
+      }
+    }
+
+    // Apply moving average smoothing when in Live mode with smoothing enabled (2m or 15m)
+    let effSolarKw = solarKw;
+    let effBattChgKw = battChargingKw;
+    let effBattDisKw = battDischargingKw;
+    let effGridImpKw = gridImportKw;
+    let effGridExpKw = gridExportKw;
+    let effHomeKw = homeKw;
+    if (this._timeframe === "live" && this._smoothWindowSec > 0 && this._powerRing.length > 1) {
+      const cutoff = nowTs - this._smoothWindowSec * 1000;
+      let count = 0;
+      let sSol = 0, sBC = 0, sBD = 0, sGI = 0, sGE = 0, sH = 0;
+      for (const smp of this._powerRing) {
+        if (smp.ts >= cutoff) {
+          sSol += smp.solarKw;
+          sBC += smp.battChargingKw;
+          sBD += smp.battDischargingKw;
+          sGI += smp.gridImportKw;
+          sGE += smp.gridExportKw;
+          sH += smp.homeKw;
+          count++;
+        }
+      }
+      if (count > 0) {
+        effSolarKw = sSol / count;
+        effBattChgKw = sBC / count;
+        effBattDisKw = sBD / count;
+        effGridImpKw = sGI / count;
+        effGridExpKw = sGE / count;
+        effHomeKw = sH / count;
+      }
+    }
+
     const soc = Math.max(0, Math.min(100, _toNum(this._getState(c.battery_soc_entity), 0)));
     const reservePct = Math.max(0, Math.min(100, _toNum(this._getState(c.battery_reserve_entity), 10)));
     const capacityKwh = Number(c.battery_capacity_kwh) > 0 ? Number(c.battery_capacity_kwh) : 13.5;
     const usableKwh = capacityKwh * Math.max(0, soc - reservePct) / 100;
-    const dischargeRate = battDischargingKw > 0.05 ? battDischargingKw : homeKw;
+    const dischargeRate = effBattDisKw > 0.05 ? effBattDisKw : effHomeKw;
     const backupHours = dischargeRate > 0.05 ? usableKwh / dischargeRate : 99;
 
     const solarTodayKwh = _toNum(this._getState(c.solar_today_entity), null);
     const nameplateKw = _toKw(this._getState(c.solar_nameplate_entity));
-    const solarPctCap = nameplateKw > 0 ? Math.min(100, Math.round((solarKw / nameplateKw) * 100)) : null;
+    const solarPctCap = nameplateKw > 0 ? Math.min(100, Math.round((effSolarKw / nameplateKw) * 100)) : null;
 
     const forecastTodayKwh = _toNum(this._getState(c.solar_forecast_today_entity), null);
     const forecastRemKwh = _toNum(this._getState(c.solar_forecast_remaining_entity), null);
@@ -596,6 +672,8 @@ class PassableSolarFlowCard extends LitElement {
     const gridImpToday = _toNum(this._getState(c.grid_imported_today_entity), null);
     const gridExpToday = _toNum(this._getState(c.grid_exported_today_entity), null);
     const homeTodayKwh = _toNum(this._getState(c.home_today_entity), null);
+    const battChargedTodayKwh = _toNum(this._getState(c.battery_charged_today_entity), null);
+    const battDischargedTodayKwh = _toNum(this._getState(c.battery_discharged_today_entity), null);
 
     const importRate = _toNum(this._getState(c.import_rate_entity), null);
     const exportRate = _toNum(this._getState(c.export_rate_entity), null);
@@ -605,16 +683,16 @@ class PassableSolarFlowCard extends LitElement {
     }
 
     const selfPoweredPct =
-      homeKw > 0.01
-        ? Math.round(Math.max(0, Math.min(100, ((homeKw - gridImportKw) / homeKw) * 100)))
+      effHomeKw > 0.01
+        ? Math.round(Math.max(0, Math.min(100, ((effHomeKw - effGridImpKw) / effHomeKw) * 100)))
         : 100;
 
     // Live proportional source-mix feeding Home Load (Solar -> Battery -> Grid)
-    const solarToHome = Math.min(solarKw, homeKw);
-    const remAfterSolar = Math.max(0, homeKw - solarToHome);
-    const battToHome = Math.min(battDischargingKw, remAfterSolar);
+    const solarToHome = Math.min(effSolarKw, effHomeKw);
+    const remAfterSolar = Math.max(0, effHomeKw - solarToHome);
+    const battToHome = Math.min(effBattDisKw, remAfterSolar);
     const remAfterBatt = Math.max(0, remAfterSolar - battToHome);
-    const gridToHome = Math.min(gridImportKw, remAfterBatt);
+    const gridToHome = Math.min(effGridImpKw, remAfterBatt);
     const mixTotal = solarToHome + battToHome + gridToHome;
     let sourceMix = { solarPct: 0, battPct: 0, gridPct: 0, hasData: false };
     if (mixTotal > 0.005) {
@@ -625,14 +703,14 @@ class PassableSolarFlowCard extends LitElement {
     }
 
     return {
-      solarKw,
-      battChargingKw,
-      battDischargingKw,
-      battAbsKw: Math.max(battChargingKw, battDischargingKw),
-      gridImportKw,
-      gridExportKw,
-      gridAbsKw: Math.max(gridImportKw, gridExportKw),
-      homeKw,
+      solarKw: effSolarKw,
+      battChargingKw: effBattChgKw,
+      battDischargingKw: effBattDisKw,
+      battAbsKw: Math.max(effBattChgKw, effBattDisKw),
+      gridImportKw: effGridImpKw,
+      gridExportKw: effGridExpKw,
+      gridAbsKw: Math.max(effGridImpKw, effGridExpKw),
+      homeKw: effHomeKw,
       offGrid,
       soc,
       reservePct,
@@ -646,6 +724,10 @@ class PassableSolarFlowCard extends LitElement {
       gridImpToday,
       gridExpToday,
       homeTodayKwh,
+      battChargedTodayKwh,
+      battDischargedTodayKwh,
+      importRate,
+      exportRate,
       netDailyUsd,
       selfPoweredPct,
       sourceMix,
@@ -675,8 +757,13 @@ class PassableSolarFlowCard extends LitElement {
         color: g.color || GROUP_FALLBACK_COLORS[idx % GROUP_FALLBACK_COLORS.length],
         kw: groupKw,
         entity: peakEntity || (g.entities || [])[0] || null,
+        _origIdx: idx,
       });
     });
+
+    if (this.config.sort_load_groups !== false && groups.length > 1) {
+      groups.sort((a, b) => (Math.abs(b.kw - a.kw) > 0.001 ? b.kw - a.kw : a._origIdx - b._origIdx));
+    }
 
     const otherKw = Math.max(0, homeKw - summedKw);
     if (groups.length > 0 && otherKw > 0.005) {
@@ -766,6 +853,36 @@ class PassableSolarFlowCard extends LitElement {
       const absWatts = absKw * 1000;
       const threshold = Number(a.threshold_w ?? defaultThresholdW);
       if (absWatts >= threshold || a.display_zero === true) {
+        const labelKey = `${a.name || ""} ${peakEntity || ""}`.toLowerCase();
+        let secondary = this._formatSecondaryInfo(a.secondary_info);
+        let barPct = null;
+        if (a.progress_entity) {
+          const pVal = _toNum(this._getState(a.progress_entity), null);
+          if (pVal !== null) {
+            barPct = Math.max(0, Math.min(100, Math.round(pVal)));
+            if (!secondary) secondary = `${barPct}%`;
+          }
+        }
+        if (c.auto_branch_sub_indicators !== false && !secondary) {
+          if (labelKey.includes("ev9") || labelKey.includes("ev_charger") || labelKey.includes("car charger")) {
+            const evSoc = _toNum(this._getState("sensor.ev9_ev_battery_level"), null);
+            if (evSoc !== null) {
+              barPct = Math.max(0, Math.min(100, Math.round(evSoc)));
+              secondary = `${barPct}%`;
+            }
+          } else if (labelKey.includes("dryer")) {
+            const dRem = this._getState("sensor.dryer_remaining_time")?.state;
+            if (dRem && !["unknown", "unavailable", "none", "0", "0:00"].includes(String(dRem).toLowerCase())) {
+              secondary = String(dRem);
+            }
+          } else if (labelKey.includes("washer") || labelKey.includes("laundry_room")) {
+            const wRem = this._getState("sensor.washer_remaining_time")?.state;
+            if (wRem && !["unknown", "unavailable", "none", "0", "0:00"].includes(String(wRem).toLowerCase())) {
+              secondary = String(wRem);
+            }
+          }
+        }
+        const sharePct = homeKw > 0.01 ? Math.min(100, Math.round((absKw / homeKw) * 100)) : 0;
         active.push({
           name: a.name || _cleanSpanName(peakEntity, c.span_entity_keyword, this._getState(peakEntity)),
           icon: a.icon || _guessIcon(a.name || peakEntity),
@@ -775,9 +892,10 @@ class PassableSolarFlowCard extends LitElement {
           kw: absKw,
           isFeedingHome,
           isIdle: absWatts < 10,
-          secondary: this._formatSecondaryInfo(a.secondary_info),
+          secondary,
+          barPct,
           entity: peakEntity,
-          sharePct: homeKw > 0.01 ? Math.min(100, Math.round((absKw / homeKw) * 100)) : 0,
+          sharePct,
         });
       }
     }
@@ -1580,13 +1698,265 @@ class PassableSolarFlowCard extends LitElement {
           <span class="branch-share tabular">${subLabel}</span>
         </div>
         <div class="branch-bar">
-          <div class="branch-bar-fill" style="width:${item.isIdle ? 0 : item.sharePct}%;"></div>
+          <div class="branch-bar-fill" style="width:${item.isIdle ? 0 : item.barPct ?? item.sharePct}%;"></div>
         </div>
       </button>
     `;
   }
 
+  _cycleSmoothWindow() {
+    this._fireHaptic("light");
+    const cur = this._smoothWindowSec || 0;
+    this._smoothWindowSec = cur === 0 ? 120 : cur === 120 ? 900 : 0;
+  }
+
+  _selectTimeframe(tf) {
+    if (this._timeframe === tf) return;
+    this._fireHaptic("light");
+    this._timeframe = tf;
+    if (tf === "7d" || tf === "30d") {
+      const cached = this._energyStats?.[tf];
+      if (!cached || Date.now() - (cached.fetchedAt || 0) > 300000) {
+        this._fetchEnergyTimeframe(tf);
+      }
+    }
+  }
+
+  async _fetchEnergyTimeframe(tf) {
+    const days = tf === "30d" ? 30 : 7;
+    const c = this.config || {};
+    const ids = [
+      c.solar_today_entity,
+      c.grid_imported_today_entity,
+      c.grid_exported_today_entity,
+      c.home_today_entity,
+      c.battery_charged_today_entity,
+      c.battery_discharged_today_entity,
+    ].filter((e, idx, arr) => Boolean(e) && arr.indexOf(e) === idx);
+    if (!ids.length || !this.hass?.callWS) return;
+
+    const reqId = ++this._energyReqId;
+    this._energyStats = {
+      ...this._energyStats,
+      [tf]: { ...(this._energyStats?.[tf] || {}), loading: true, error: null },
+    };
+    const end = new Date();
+    const start = new Date(end.getTime() - days * 86400000);
+    try {
+      const res = await this.hass.callWS({
+        type: "recorder/statistics_during_period",
+        start_time: start.toISOString(),
+        end_time: end.toISOString(),
+        statistic_ids: ids,
+        period: "day",
+        types: ["change", "max"],
+      });
+      if (reqId !== this._energyReqId) return;
+      const sumEntity = (eid) => {
+        if (!eid) return null;
+        const rows = res?.[eid] || [];
+        if (!rows.length) return null;
+        let total = 0;
+        let valid = false;
+        for (const r of rows) {
+          const val = Number.isFinite(Number(r.change))
+            ? Number(r.change)
+            : Number.isFinite(Number(r.max))
+            ? Number(r.max)
+            : null;
+          if (val !== null && val >= 0) {
+            total += val;
+            valid = true;
+          }
+        }
+        return valid ? total : null;
+      };
+      this._energyStats = {
+        ...this._energyStats,
+        [tf]: {
+          loading: false,
+          error: null,
+          fetchedAt: Date.now(),
+          solarKwh: sumEntity(c.solar_today_entity),
+          gridImportKwh: sumEntity(c.grid_imported_today_entity),
+          gridExportKwh: sumEntity(c.grid_exported_today_entity),
+          homeKwh: sumEntity(c.home_today_entity),
+          battChargedKwh: sumEntity(c.battery_charged_today_entity),
+          battDischargedKwh: sumEntity(c.battery_discharged_today_entity),
+        },
+      };
+    } catch (err) {
+      if (reqId !== this._energyReqId) return;
+      this._energyStats = {
+        ...this._energyStats,
+        [tf]: {
+          loading: false,
+          error: err?.message || "Stats unavailable",
+          fetchedAt: Date.now(),
+        },
+      };
+    }
+  }
+
+  _getEnergyModeTotals(m) {
+    const tf = this._timeframe || "live";
+    if (tf === "live") return null;
+    if (tf === "today") {
+      return {
+        label: "Today",
+        loading: false,
+        error: null,
+        solarKwh: m.solarTodayKwh ?? 0,
+        gridImportKwh: m.gridImpToday ?? 0,
+        gridExportKwh: m.gridExpToday ?? 0,
+        homeKwh: m.homeTodayKwh ?? 0,
+        battChargedKwh: m.battChargedTodayKwh ?? 0,
+        battDischargedKwh: m.battDischargedTodayKwh ?? 0,
+      };
+    }
+    const rec = this._energyStats?.[tf] || { loading: true };
+    return {
+      label: tf === "30d" ? "30d" : "7d",
+      loading: Boolean(rec.loading),
+      error: rec.error || null,
+      solarKwh: rec.solarKwh ?? 0,
+      gridImportKwh: rec.gridImportKwh ?? 0,
+      gridExportKwh: rec.gridExportKwh ?? 0,
+      homeKwh: rec.homeKwh ?? 0,
+      battChargedKwh: rec.battChargedKwh ?? 0,
+      battDischargedKwh: rec.battDischargedKwh ?? 0,
+    };
+  }
+
+  _renderTimeframeBar() {
+    if (this.config.show_timeframe_bar === false) return "";
+    const tf = this._timeframe || "live";
+    const sm = this._smoothWindowSec || 0;
+    const smLabel = sm === 120 ? "~2m avg" : sm === 900 ? "~15m avg" : "Raw";
+    const items = [
+      { id: "live", label: "Live" },
+      { id: "today", label: "Today" },
+      { id: "7d", label: "7d" },
+      { id: "30d", label: "30d" },
+    ];
+    return html`
+      <div class="timeframe-bar" role="group" aria-label="Energy timeframe">
+        <div class="tf-pills">
+          ${items.map(
+            (it) => html`
+              <button
+                type="button"
+                class="tf-pill ${tf === it.id ? "is-active" : ""}"
+                @click=${() => this._selectTimeframe(it.id)}
+              >
+                ${it.label}
+              </button>
+            `
+          )}
+        </div>
+        ${tf === "live"
+          ? html`
+              <button
+                type="button"
+                class="smooth-pill ${sm > 0 ? "is-active" : ""}"
+                title="Smooth live power readings with a moving average (tap to cycle: Raw → 2m → 15m)"
+                @click=${() => this._cycleSmoothWindow()}
+              >
+                <ha-icon icon="mdi:chart-bell-curve-cumulative"></ha-icon>
+                <span>${smLabel}</span>
+              </button>
+            `
+          : html`<span class="tf-unit-tag">kWh totals</span>`}
+      </div>
+    `;
+  }
+
+  _renderEnergyHubFlow(m, em) {
+    const c = this.config;
+    const dimIdle = c.dim_idle_nodes !== false;
+    const fmtKwh = (v) => `${(Number(v) || 0).toFixed(v >= 100 ? 0 : 1)} kWh`;
+    const netGrid = em.gridExportKwh - em.gridImportKwh;
+    const netBatt = em.battChargedKwh - em.battDischargedKwh;
+    const refVal = Math.max(1, em.solarKwh, em.gridImportKwh, em.gridExportKwh, em.battChargedKwh, em.battDischargedKwh, em.homeKwh);
+
+    const gridColor = netGrid > 0.05 ? "var(--psfc-export)" : em.gridImportKwh > 0.05 ? "var(--psfc-grid)" : "var(--m3-on-surface-variant)";
+    const battColor = netBatt > 0.05 ? "var(--psfc-batt)" : em.battDischargedKwh > 0.05 ? "var(--psfc-solar)" : "var(--m3-on-surface-variant)";
+
+    const gridLine =
+      netGrid > 0.05
+        ? this._renderBusLine(180, 122, 108, 122, netGrid, "var(--psfc-export)", { x: 140, y: 122 }, "left", false, refVal)
+        : this._renderBusLine(108, 122, 180, 122, em.gridImportKwh, "var(--psfc-grid)", { x: 148, y: 122 }, "right", false, refVal);
+    const battLine =
+      netBatt > 0.05
+        ? this._renderBusLine(180, 122, 252, 122, netBatt, "var(--psfc-batt)", { x: 218, y: 122 }, "right", false, refVal)
+        : this._renderBusLine(252, 122, 180, 122, em.battDischargedKwh, "var(--psfc-solar)", { x: 214, y: 122 }, "left", false, refVal);
+
+    // Energy source mix feeding Home
+    const directSolar = Math.max(0, em.solarKwh - em.gridExportKwh - em.battChargedKwh);
+    const mixTot = Math.max(0.001, directSolar + em.battDischargedKwh + em.gridImportKwh);
+    const solarPct = Math.round((directSolar / mixTot) * 100);
+    const battPct = Math.round((em.battDischargedKwh / mixTot) * 100);
+    const gridPct = Math.max(0, 100 - solarPct - battPct);
+
+    if (em.loading) {
+      return html`<div class="energy-loading">Loading ${em.label} energy statistics…</div>`;
+    }
+    if (em.error) {
+      return html`<div class="energy-loading is-error">${em.error}</div>`;
+    }
+
+    return html`
+      <div class="hub-stage" style="height: 250px;">
+        <svg class="hub-svg" viewBox="0 0 360 250" preserveAspectRatio="xMidYMid meet" aria-hidden="true">
+          ${this._renderBusLine(180, 68, 180, 122, em.solarKwh, "var(--psfc-solar)", { x: 180, y: 96 }, "down", false, refVal)}
+          ${gridLine}
+          ${battLine}
+          ${this._renderBusLine(180, 122, 180, 174, em.homeKwh, "var(--psfc-home)", { x: 180, y: 149 }, "down", false, refVal)}
+          <circle cx="180" cy="122" r="7" fill="var(--m3-surface-high)" stroke="var(--m3-outline-variant)" stroke-width="1.5" />
+          <circle cx="180" cy="122" r="2.8" fill="${em.solarKwh > 0.05 ? "var(--psfc-solar)" : "var(--m3-on-surface-variant)"}" />
+        </svg>
+
+        <button type="button" class="flow-node node-solar ${em.solarKwh > 0.05 ? "is-active" : dimIdle ? "is-idle-dim" : ""}" @click=${() => this._openSolarForecastModal("today")}>
+          <ha-ripple></ha-ripple>
+          <div class="node-head"><span class="node-label solar-text"><ha-icon icon="mdi:solar-power-variant"></ha-icon>Solar</span></div>
+          <div class="node-value tabular">${fmtKwh(em.solarKwh)}</div>
+          <div class="node-sub">${em.label} yield</div>
+        </button>
+
+        <button type="button" class="flow-node node-grid ${netGrid > 0.05 ? "is-export" : em.gridImportKwh > 0.05 ? "is-active" : dimIdle ? "is-idle-dim" : ""}" @click=${() => _fireMoreInfo(this, c.grid_imported_today_entity)}>
+          <ha-ripple></ha-ripple>
+          <div class="node-head"><span class="node-label" style="color:${gridColor}"><ha-icon icon="mdi:transmission-tower"></ha-icon>Grid</span></div>
+          <div class="node-value tabular">${fmtKwh(Math.abs(netGrid))}</div>
+          <div class="node-sub tabular">↑${em.gridExportKwh.toFixed(1)} ↓${em.gridImportKwh.toFixed(1)}</div>
+        </button>
+
+        <button type="button" class="flow-node node-battery ${em.battChargedKwh + em.battDischargedKwh > 0.05 ? "is-charging" : dimIdle ? "is-idle-dim" : ""}" @click=${() => _fireMoreInfo(this, c.battery_soc_entity)}>
+          <ha-ripple></ha-ripple>
+          <div class="node-head">
+            <span class="node-label" style="color:${battColor}"><ha-icon icon="mdi:home-battery-outline"></ha-icon>${c.battery_label || "PW3"}</span>
+            <span class="node-soc tabular">${Math.round(m.soc)}%</span>
+          </div>
+          <div class="node-value tabular">${fmtKwh(Math.max(em.battChargedKwh, em.battDischargedKwh))}</div>
+          <div class="node-sub tabular">↑${em.battChargedKwh.toFixed(1)} ↓${em.battDischargedKwh.toFixed(1)}</div>
+        </button>
+
+        <button type="button" class="flow-node node-home ${em.homeKwh > 0.05 ? "is-active" : ""}" @click=${() => _fireMoreInfo(this, c.home_today_entity)}>
+          <ha-ripple></ha-ripple>
+          <div class="node-head"><span class="node-label home-text"><ha-icon icon="mdi:home-lightning-bolt"></ha-icon>Home Load</span></div>
+          <div class="node-value tabular">${fmtKwh(em.homeKwh)}</div>
+          <div class="source-mix-bar" title="${em.label} sources: Solar ${solarPct}% · Battery ${battPct}% · Grid ${gridPct}%">
+            ${solarPct > 0 ? html`<div class="source-mix-seg" style="width:${solarPct}%; background:var(--psfc-solar);"></div>` : ""}
+            ${battPct > 0 ? html`<div class="source-mix-seg" style="width:${battPct}%; background:var(--psfc-batt);"></div>` : ""}
+            ${gridPct > 0 ? html`<div class="source-mix-seg" style="width:${gridPct}%; background:var(--psfc-grid);"></div>` : ""}
+          </div>
+        </button>
+      </div>
+    `;
+  }
+
   _renderHubFlow(m) {
+    const em = this._getEnergyModeTotals(m);
+    if (em) return this._renderEnergyHubFlow(m, em);
     const c = this.config;
     const dec = c.kilo_decimals ?? 2;
     const dimIdle = c.dim_idle_nodes !== false;
@@ -2215,7 +2585,7 @@ class PassableSolarFlowCard extends LitElement {
     return html`
       <div class="section-block">
         <div class="section-head">
-          <span class="section-title">SPAN Load Groups</span>
+          <span class="section-title">SPAN Load Groups${this._timeframe !== "live" ? html` <span class="tf-inline-note">· Live</span>` : ""}</span>
           <span class="section-meta tabular">${_fmtKw(homeKw, true)}</span>
         </div>
         <div class="dist-bar">
@@ -2497,13 +2867,24 @@ class PassableSolarFlowCard extends LitElement {
   render() {
     if (!this.hass || !this.config) return html``;
     const m = this._computeMetrics();
+    const em = this._getEnergyModeTotals(m);
     const navButtons = this.config.show_nav_buttons ? this.config.nav_buttons || [] : [];
 
-    const hasCost = this.config.show_cost && m.netDailyUsd !== null;
+    const effSelfPct =
+      em && !em.loading && !em.error && em.homeKwh > 0.05
+        ? Math.round(Math.max(0, Math.min(100, ((em.homeKwh - em.gridImportKwh) / em.homeKwh) * 100)))
+        : m.selfPoweredPct;
+
+    let effNetUsd = m.netDailyUsd;
+    if (em && !em.loading && !em.error && m.importRate !== null && m.exportRate !== null) {
+      effNetUsd = em.gridExportKwh * m.exportRate - em.gridImportKwh * m.importRate;
+    }
+    const costPeriodLabel = em ? em.label.toLowerCase() : "today";
+    const hasCost = this.config.show_cost && effNetUsd !== null;
     const costLabel = hasCost
-      ? m.netDailyUsd >= 0
-        ? `+$${m.netDailyUsd.toFixed(2)} credit today`
-        : `-$${Math.abs(m.netDailyUsd).toFixed(2)} net today`
+      ? effNetUsd >= 0
+        ? `+$${effNetUsd.toFixed(2)} credit ${costPeriodLabel}`
+        : `-$${Math.abs(effNetUsd).toFixed(2)} net ${costPeriodLabel}`
       : null;
 
     return html`
@@ -2515,15 +2896,15 @@ class PassableSolarFlowCard extends LitElement {
               <div class="title-row">
                 <h2 class="title">${this.config.title || "Energy Flow"}</h2>
                 ${this.config.show_self_powered
-                  ? html`<span class="self-chip tabular">${m.selfPoweredPct}% self</span>`
+                  ? html`<span class="self-chip tabular">${effSelfPct}% self</span>`
                   : ""}
               </div>
               <div class="subtitle tabular">
                 ${hasCost
-                  ? html`<span class="${m.netDailyUsd >= 0 ? "cost-credit" : "cost-net"}">${costLabel}</span>`
+                  ? html`<span class="${effNetUsd >= 0 ? "cost-credit" : "cost-net"}">${costLabel}</span>`
                   : ""}
-                ${m.gridExpToday !== null && m.gridImpToday !== null
-                  ? html`${hasCost ? " · " : ""}↑${m.gridExpToday.toFixed(1)} ↓${m.gridImpToday.toFixed(1)} kWh`
+                ${(em && !em.loading && !em.error) || (m.gridExpToday !== null && m.gridImpToday !== null)
+                  ? html`${hasCost ? " · " : ""}↑${(em ? em.gridExportKwh : m.gridExpToday).toFixed(1)} ↓${(em ? em.gridImportKwh : m.gridImpToday).toFixed(1)} kWh`
                   : ""}
                 ${this.config.auxiliary?.entity && this._getState(this.config.auxiliary.entity)
                   ? html` · <button type="button" class="aux-pill" @click=${() => _fireMoreInfo(this, this.config.auxiliary.entity)}>
@@ -2571,6 +2952,9 @@ class PassableSolarFlowCard extends LitElement {
                 </div>
               `
             : ""}
+
+          <!-- One-Tap Timeframe & Smoothing Bar -->
+          ${this._renderTimeframeBar()}
 
           <!-- Optional Passable Smart Energy Engine Advisor Strip -->
           ${this._renderAdvisorStrip()}
@@ -2755,6 +3139,80 @@ class PassableSolarFlowCard extends LitElement {
       }
       .nav-btn:active {
         transform: scale(0.93);
+      }
+
+      /* Timeframe & Moving-Average Smoothing Bar */
+      .timeframe-bar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 6px;
+      }
+      .tf-pills {
+        display: inline-flex;
+        align-items: center;
+        gap: 2px;
+        padding: 2px;
+        border-radius: var(--m3-radius-full);
+        background: var(--m3-surface-high);
+        border: 1px solid color-mix(in srgb, var(--m3-outline-variant) 45%, transparent);
+      }
+      .tf-pill {
+        border: none;
+        background: transparent;
+        color: var(--m3-on-surface-variant);
+        font: inherit;
+        font-size: 11px;
+        font-weight: 600;
+        padding: 3px 9px;
+        border-radius: var(--m3-radius-full);
+        cursor: pointer;
+        transition: background var(--m3-effects-fast), color var(--m3-effects-fast);
+      }
+      .tf-pill.is-active {
+        background: var(--m3-surface-low);
+        color: var(--m3-on-surface);
+        box-shadow: 0 1px 2px rgba(0, 0, 0, 0.14);
+      }
+      .smooth-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        border: 1px solid color-mix(in srgb, var(--m3-outline-variant) 50%, transparent);
+        background: var(--m3-surface-high);
+        color: var(--m3-on-surface-variant);
+        font: inherit;
+        font-size: 11px;
+        font-weight: 600;
+        padding: 3px 9px;
+        border-radius: var(--m3-radius-full);
+        cursor: pointer;
+        transition: background var(--m3-effects-fast), color var(--m3-effects-fast);
+      }
+      .smooth-pill ha-icon {
+        --mdc-icon-size: 13px;
+      }
+      .smooth-pill.is-active {
+        background: color-mix(in srgb, var(--m3-primary) 16%, var(--m3-surface-low));
+        border-color: color-mix(in srgb, var(--m3-primary) 45%, transparent);
+        color: var(--m3-on-surface);
+      }
+      .tf-unit-tag, .tf-inline-note {
+        font-size: 11px;
+        font-weight: 500;
+        color: var(--m3-on-surface-variant);
+      }
+      .energy-loading {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        height: 220px;
+        font-size: 13px;
+        color: var(--m3-on-surface-variant);
+      }
+      .energy-loading.is-error {
+        color: var(--m3-danger);
       }
 
       /* Energy Engine Advisor Strip & Modal Summary */
@@ -4087,6 +4545,9 @@ class PassableSolarFlowCardEditor extends LitElement {
               ${this._renderToggle("Net cost / credit", "show_cost", true)}
               ${this._renderToggle("Solar forecast", "show_forecast", true)}
               ${this._renderToggle("Energy Engine advisor strip", "show_advisor_strip", true)}
+              ${this._renderToggle("Timeframe & smoothing bar", "show_timeframe_bar", true)}
+              ${this._renderToggle("Auto-sort SPAN load groups", "sort_load_groups", true)}
+              ${this._renderToggle("Branch sub-indicators (EV SoC / time)", "auto_branch_sub_indicators", true)}
               ${this._renderToggle("SPAN load groups", "show_load_groups", true)}
               ${this._renderToggle("Active appliances", "show_active_appliances", true)}
               ${this._renderToggle("Quick nav buttons", "show_nav_buttons", true)}
@@ -4114,6 +4575,8 @@ class PassableSolarFlowCardEditor extends LitElement {
           html`
             ${this._renderText("Battery Power Entity", "battery_power_entity", "sensor.my_home_battery_power")}
             ${this._renderText("Battery SOC Entity", "battery_soc_entity", "sensor.my_home_percentage_charged")}
+            ${this._renderText("Battery Charged Today (kWh)", "battery_charged_today_entity", "sensor.my_home_battery_charged")}
+            ${this._renderText("Battery Discharged Today (kWh)", "battery_discharged_today_entity", "sensor.my_home_battery_discharged")}
             ${this._renderText("Backup Reserve Entity", "battery_reserve_entity", "sensor.my_home_vpp_backup_reserve")}
             ${this._renderText("Battery Label", "battery_label", "PW3")}
             ${this._renderNumber("Capacity (kWh)", "battery_capacity_kwh", 13.5, 0.1)}

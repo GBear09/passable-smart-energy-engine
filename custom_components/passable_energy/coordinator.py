@@ -146,7 +146,7 @@ from .const import (
     TAG_RATE_UPDATE,
 )
 from .efficiency import update_powerwall_efficiency_ledger
-from .forecast import analyze_solcast_curve, update_solcast_calibration
+from .forecast import analyze_forecast_curve, update_forecast_calibration
 from .storage import EnergyStorage, compute_billing_period_bounds
 from .tariff import async_check_rate_updates, compute_tariff_metrics
 
@@ -1069,12 +1069,12 @@ class PassableEnergyCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             cal_state = self.storage.data["solcast_calibration"]
             default_ratio = 0.85
 
-        if update_solcast_calibration(
+        if update_forecast_calibration(
             cal_state, now_local, raw_today, solar_today, default_ratio=default_ratio
         ):
             self.storage.mark_dirty()
 
-        forecast_data = analyze_solcast_curve(
+        forecast_data = analyze_forecast_curve(
             now_local=now_local,
             detailed_slots=detailed_slots,
             raw_today_kwh=raw_today,
@@ -1084,7 +1084,12 @@ class PassableEnergyCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             peak_time_fallback=peak_fallback,
             hourly_load_kwh=self.storage.data["hourly_load_kwh"],
             calibration_ratio=float(cal_state.get("ratio", default_ratio)),
-            calibrate_enabled=bool(settings.get("calibrate_solcast_forecast", True)),
+            calibrate_enabled=bool(
+                settings.get(
+                    "calibrate_solar_forecast",
+                    settings.get("calibrate_solcast_forecast", active_provider == "solcast"),
+                )
+            ),
             appliance_avg_kwh={
                 k: float(v.get("avg_kwh", 1.0)) for k, v in app_ledger.items()
             },

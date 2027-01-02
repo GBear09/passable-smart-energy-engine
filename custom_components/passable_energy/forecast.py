@@ -1,4 +1,4 @@
-"""Solcast 30-minute curve calibration, surplus math, and optimal window solver."""
+"""Solar forecast curve calibration, surplus math, and optimal window solver."""
 
 from __future__ import annotations
 
@@ -40,14 +40,14 @@ def _parse_iso_dt(value: Any, tz: datetime.tzinfo | None = None) -> datetime.dat
     return dt
 
 
-def update_solcast_calibration(
+def update_forecast_calibration(
     cal_state: dict[str, Any],
     now_local: datetime.datetime,
-    raw_solcast_today_kwh: float | None,
+    raw_today_kwh: float | None,
     actual_solar_today_kwh: float | None,
     default_ratio: float = DEFAULT_SOLCAST_CALIBRATION_RATIO,
 ) -> bool:
-    """Capture morning Solcast forecast and update rolling roof-calibration EMA once per day."""
+    """Capture morning solar forecast and update rolling roof-calibration EMA once per day."""
     today_key = now_local.date().isoformat()
     changed = False
 
@@ -55,10 +55,10 @@ def update_solcast_calibration(
     if (
         5 <= now_local.hour < 9
         and cal_state.get("morning_forecast_date") != today_key
-        and raw_solcast_today_kwh is not None
-        and raw_solcast_today_kwh >= 0.5
+        and raw_today_kwh is not None
+        and raw_today_kwh >= 0.5
     ):
-        cal_state["morning_forecast_kwh"] = round(raw_solcast_today_kwh, 3)
+        cal_state["morning_forecast_kwh"] = round(raw_today_kwh, 3)
         cal_state["morning_forecast_date"] = today_key
         changed = True
 
@@ -95,7 +95,7 @@ def update_solcast_calibration(
     return changed
 
 
-def analyze_solcast_curve(
+def analyze_forecast_curve(
     *,
     now_local: datetime.datetime,
     detailed_slots: list[dict[str, Any]] | None,
@@ -320,3 +320,8 @@ def analyze_solcast_curve(
         "daily_non_ev_baseline_kwh": round(sum(float(x) for x in bins), 2),
         "calibrated_curve": cal_curve_points,
     }
+
+
+# Backwards-compatible aliases for legacy imports
+update_solcast_calibration = update_forecast_calibration
+analyze_solcast_curve = analyze_forecast_curve

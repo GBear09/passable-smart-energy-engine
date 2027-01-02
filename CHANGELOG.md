@@ -1,5 +1,14 @@
 # Changelog
 
+## v1.3.0 - 2027-01-02
+- **Provider-Generic Forecast Naming:**
+  - Renamed `Calibrate Solcast Forecast` switch to **`Calibrate Solar Forecast`** (`switch.passable_smart_energy_engine_calibrate_solar_forecast`), defaulting to `Off` for self-learning Helios while migrating the previous toggle state cleanly from `.storage`.
+  - Generalized internal forecast helpers (`update_forecast_calibration`, `analyze_forecast_curve`, keeping backwards-compatible aliases) and added missing Helios + Forecast Provider labels in `strings.json` / `translations/en.json`.
+- **Bundled `passable-solar-flow-card` v2.3.0 (EnerLens-Inspired Upgrades):**
+  - Added one-tap **Energy Timeframe Mode** (`Live` | `Today` | `7d` | `30d`) switching the hub flow diagram between live `kW` and cumulative `kWh` totals (using daily sensors for `Today` and on-demand recorder statistics for `7d`/`30d`).
+  - Added one-tap **Moving-Average Smoothing** (`Raw` → `~2m avg` → `~15m avg`) via a lightweight in-memory ring buffer in `Live` mode.
+  - Added **auto-sorted SPAN Load Groups** (descending by live power with `Base` pinned as the remainder) and **branch sub-indicators** (`progress_entity` plus zero-config EV9 battery SoC `%` bar & Washer/Dryer remaining time on active branches).
+
 ## v1.2.0 - 2027-01-02
 - **Native Helios Forecast Support (Default Primary Provider):**
   - Switched default forecast provider to **Helios** (`sensor.helios_forecast_*`), which beat Solcast on 9 of 10 recent winter days (`0.89 kWh` vs `2.79 kWh` MAE raw / `1.95 kWh` calibrated).

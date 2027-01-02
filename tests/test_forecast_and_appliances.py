@@ -26,7 +26,9 @@ from custom_components.passable_energy.coordinator import (
     update_daily_usage_and_hourly_base,
 )
 from custom_components.passable_energy.forecast import (
+    analyze_forecast_curve,
     analyze_solcast_curve,
+    update_forecast_calibration,
     update_solcast_calibration,
 )
 from custom_components.passable_energy.storage import EnergyStorage, get_default_ledger
@@ -375,6 +377,27 @@ class TestForecastAndAppliances(unittest.TestCase):
         self.assertAlmostEqual(self.ledger["helios_calibration"]["ratio"], 1.0, places=3)
         self.assertAlmostEqual(self.ledger["solcast_calibration"]["ratio"], 0.85, places=3)
         self.assertEqual(self.ledger["settings"]["forecast_provider"], "helios")
+
+    def test_calibrate_solar_forecast_migration_and_generic_names(self) -> None:
+        import asyncio
+
+        async def _run() -> None:
+            store = EnergyStorage(None)
+            store._store._data = {
+                "settings": {"calibrate_solcast_forecast": True},
+                "daily_usage": {"base_profile_migrated_v2": True},
+            }
+            await store.async_load()
+            self.assertTrue(store.data["settings"]["calibrate_solar_forecast"])
+            self.assertNotIn("calibrate_solcast_forecast", store.data["settings"])
+
+            # Fresh defaults disable extra calibration for self-learning Helios
+            fresh = get_default_ledger()
+            self.assertFalse(fresh["settings"]["calibrate_solar_forecast"])
+
+        asyncio.run(_run())
+        self.assertIs(update_forecast_calibration, update_solcast_calibration)
+        self.assertIs(analyze_forecast_curve, analyze_solcast_curve)
 
 
 if __name__ == "__main__":

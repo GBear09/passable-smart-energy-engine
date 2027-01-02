@@ -35,9 +35,9 @@ SWITCHES: tuple[EnergySwitchDescription, ...] = (
         icon="mdi:ev-station",
     ),
     EnergySwitchDescription(
-        key="calibrate_solcast_forecast",
-        name="Calibrate Solcast Forecast",
-        setting_key="calibrate_solcast_forecast",
+        key="calibrate_solar_forecast",
+        name="Calibrate Solar Forecast",
+        setting_key="calibrate_solar_forecast",
         icon="mdi:tune",
     ),
     EnergySwitchDescription(
