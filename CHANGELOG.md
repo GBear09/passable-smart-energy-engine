@@ -1,5 +1,8 @@
 # Changelog
 
+## v1.1.1 - 2027-01-02
+- Daily Solar Surplus notification now displays cycle energy use (`~2.8 kWh/pair`, `~0.9 kWh/load`) instead of misleading full retail cost (`~$1.13/pair`), and only appends dollar savings (`saves ~$0.17/pair`, `saves ~$0.06/load`) during Net-Export (Schedule Z) months when shifting actually reduces the electric bill.
+
 ## v1.1.0 - 2027-01-01
 - **Base Load vs. Typical & Laundry Day Tracking:**
   - Updated `hourly_load_kwh` base load learning to subtract **EV9, Dryer, Washer, and Dishwasher** deltas (keeping daily cooking & seasonal HVAC inside the base) so laundry/dishwasher runs no longer inflate base load or under-estimate Daytime Solar Surplus.

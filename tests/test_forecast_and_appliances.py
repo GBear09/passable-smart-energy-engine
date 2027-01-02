@@ -16,6 +16,7 @@ from tests.ha_mock import setup_ha_mocks
 setup_ha_mocks()
 
 from custom_components.passable_energy.appliances import (
+    format_daily_advisor_payload,
     format_lg_instructions_payload,
     should_auto_start_appliance,
     update_appliance_cycle_ledger,
@@ -254,6 +255,69 @@ class TestForecastAndAppliances(unittest.TestCase):
             self.assertAlmostEqual(store.data["hourly_load_kwh"][10], 0.51, places=3)
 
         asyncio.run(_run())
+
+    def test_daily_advisor_notification_shows_kwh_and_only_schedule_z_savings(self) -> None:
+        slots = [
+            {"period_start": f"2027-01-02T{h:02d}:00:00-05:00", "pv_estimate": kw}
+            for h, kw in ((10, 2.0), (11, 2.8), (12, 3.2), (13, 3.0), (14, 2.5))
+        ]
+        now = datetime.datetime(2027, 1, 2, 7, 0, tzinfo=self.tz)
+        apps = {"dryer": 2.5, "washer": 0.25, "dishwasher": 0.94}
+
+        fc_net_import = analyze_solcast_curve(
+            now_local=now,
+            detailed_slots=slots,
+            raw_today_kwh=13.5,
+            raw_remaining_kwh=13.5,
+            raw_tomorrow_kwh=10.0,
+            actual_solar_today_kwh=0.0,
+            peak_time_fallback=None,
+            hourly_load_kwh=self.ledger["hourly_load_kwh"],
+            calibration_ratio=0.85,
+            calibrate_enabled=True,
+            appliance_avg_kwh=apps,
+            import_rate=0.41166,
+            effective_export_rate=0.41166,
+        )
+        msg_ni = format_daily_advisor_payload(
+            forecast_data=fc_net_import,
+            ev_charging=False,
+            washer_remote_ready=False,
+            washer_active=False,
+            dryer_remote_ready=False,
+            dryer_active=False,
+            powerwall_strategy="Backup (1:1 Net Import)",
+        )["message"]
+        self.assertIn("~2.8 kWh/pair", msg_ni)
+        self.assertIn("~0.9 kWh/load", msg_ni)
+        self.assertNotIn("$", msg_ni)
+
+        fc_net_export = analyze_solcast_curve(
+            now_local=now,
+            detailed_slots=slots,
+            raw_today_kwh=13.5,
+            raw_remaining_kwh=13.5,
+            raw_tomorrow_kwh=10.0,
+            actual_solar_today_kwh=0.0,
+            peak_time_fallback=None,
+            hourly_load_kwh=self.ledger["hourly_load_kwh"],
+            calibration_ratio=0.85,
+            calibrate_enabled=True,
+            appliance_avg_kwh=apps,
+            import_rate=0.41166,
+            effective_export_rate=0.35120,
+        )
+        msg_ne = format_daily_advisor_payload(
+            forecast_data=fc_net_export,
+            ev_charging=False,
+            washer_remote_ready=False,
+            washer_active=False,
+            dryer_remote_ready=False,
+            dryer_active=False,
+            powerwall_strategy="Self-Consumption (Schedule Z)",
+        )["message"]
+        self.assertIn("~2.8 kWh/pair, saves ~$0.17/pair", msg_ne)
+        self.assertIn("saves ~$0.06/load", msg_ne)
 
 
 if __name__ == "__main__":

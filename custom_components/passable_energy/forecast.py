@@ -108,6 +108,7 @@ def analyze_solcast_curve(
     calibrate_enabled: bool,
     appliance_avg_kwh: dict[str, float] | None = None,
     import_rate: float = 0.41166,
+    effective_export_rate: float | None = None,
 ) -> dict[str, Any]:
     """Compute calibrated solar totals, dynamic optimal appliance window, and load capacity."""
     tz = now_local.tzinfo or datetime.timezone.utc
@@ -273,6 +274,11 @@ def analyze_solcast_curve(
     possible_dryer = int(math.floor(surplus_kwh / dryer_kwh)) if dryer_kwh > 0 else 0
     possible_washer = int(math.floor(surplus_kwh / washer_kwh)) if washer_kwh > 0 else 0
     possible_dishwasher = int(math.floor(surplus_kwh / dishwasher_kwh)) if dishwasher_kwh > 0 else 0
+    shift_spread = (
+        max(0.0, import_rate - effective_export_rate)
+        if effective_export_rate is not None
+        else 0.0
+    )
 
     return {
         "calibration_factor": round(factor, 3),
@@ -291,6 +297,12 @@ def analyze_solcast_curve(
         "possible_dryer_loads": possible_dryer,
         "possible_washer_loads": possible_washer,
         "possible_dishwasher_loads": possible_dishwasher,
+        "laundry_pair_kwh": round(laundry_pair_kwh, 2),
+        "dryer_cycle_kwh": round(dryer_kwh, 2),
+        "washer_cycle_kwh": round(washer_kwh, 2),
+        "dishwasher_cycle_kwh": round(dishwasher_kwh, 2),
+        "laundry_shift_savings_usd": round(laundry_pair_kwh * shift_spread, 2),
+        "dishwasher_shift_savings_usd": round(dishwasher_kwh * shift_spread, 2),
         "laundry_cycle_cost_usd": round(laundry_pair_kwh * import_rate, 2),
         "dishwasher_cycle_cost_usd": round(dishwasher_kwh * import_rate, 2),
         "daily_non_ev_baseline_kwh": round(sum(float(x) for x in bins), 2),

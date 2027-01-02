@@ -153,33 +153,35 @@ def format_daily_advisor_payload(
     """Format the concise once-daily Solar Surplus & Appliance Window notification."""
     win_start = forecast_data.get("window_start_dt")
     win_end = forecast_data.get("window_end_dt")
-    start_str = win_start.strftime("%-I:%M %p") if hasattr(win_start, "strftime") else "TBD"
-    end_str = win_end.strftime("%-I:%M %p") if hasattr(win_end, "strftime") else "TBD"
-    # Windows strftime fallback when %-I is unavailable
-    if win_start and start_str.startswith("%"):
-        start_str = win_start.strftime("%I:%M %p").lstrip("0")
-    if win_end and end_str.startswith("%"):
-        end_str = win_end.strftime("%I:%M %p").lstrip("0")
+    start_str = win_start.strftime("%I:%M %p").lstrip("0") if hasattr(win_start, "strftime") else "TBD"
+    end_str = win_end.strftime("%I:%M %p").lstrip("0") if hasattr(win_end, "strftime") else "TBD"
 
     surplus = float(forecast_data.get("daytime_surplus_remaining_kwh", 0.0))
     laundry = int(forecast_data.get("possible_laundry_loads", 0))
     dryer = int(forecast_data.get("possible_dryer_loads", 0))
     washer = int(forecast_data.get("possible_washer_loads", 0))
     dw = int(forecast_data.get("possible_dishwasher_loads", 0))
-    laundry_cost = float(forecast_data.get("laundry_cycle_cost_usd", 0.99))
+    laundry_kwh = float(forecast_data.get("laundry_pair_kwh", 2.75))
+    dryer_kwh = float(forecast_data.get("dryer_cycle_kwh", 2.5))
+    washer_kwh = float(forecast_data.get("washer_cycle_kwh", 0.25))
+    dw_kwh = float(forecast_data.get("dishwasher_cycle_kwh", 0.94))
+    laundry_save = float(forecast_data.get("laundry_shift_savings_usd", 0.0))
+    dw_save = float(forecast_data.get("dishwasher_shift_savings_usd", 0.0))
 
     lines: list[str] = []
     if laundry > 0:
         cap = "3+" if laundry > 3 else str(laundry)
-        lines.append(f"{cap}x Full Laundry (Wash + Dry, ~${laundry_cost:.2f}/pair)")
+        save_note = f", saves ~${laundry_save:.2f}/pair" if laundry_save >= 0.02 else ""
+        lines.append(f"{cap}x Full Laundry (Wash + Dry, ~{laundry_kwh:.1f} kWh/pair{save_note})")
     else:
         if dryer > 0:
-            lines.append(f"{min(dryer, 3)}x Dryer")
+            lines.append(f"{min(dryer, 3)}x Dryer (~{dryer_kwh:.1f} kWh/load)")
         if washer > 0:
-            lines.append(f"{min(washer, 3)}x Washer")
+            lines.append(f"{min(washer, 3)}x Washer (~{washer_kwh:.2f} kWh/load)")
     if dw > 0:
         cap_dw = "3+" if dw > 3 else str(dw)
-        lines.append(f"{cap_dw}x Dishwasher")
+        dw_save_note = f", saves ~${dw_save:.2f}/load" if dw_save >= 0.02 else ""
+        lines.append(f"{cap_dw}x Dishwasher (~{dw_kwh:.1f} kWh/load{dw_save_note})")
 
     body = (
         f"<b>Daytime Surplus:</b> +{surplus:.1f} kWh "

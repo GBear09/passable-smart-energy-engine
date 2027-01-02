@@ -1005,6 +1005,7 @@ class PassableEnergyCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 k: float(v.get("avg_kwh", 1.0)) for k, v in app_ledger.items()
             },
             import_rate=tariff_data["import_rate"],
+            effective_export_rate=tariff_data["effective_export_rate"],
         )
 
         # 8. Financial Powerwall mode evaluation & guarded actuation
