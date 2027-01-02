@@ -319,6 +319,63 @@ class TestForecastAndAppliances(unittest.TestCase):
         self.assertIn("~2.8 kWh/pair, saves ~$0.17/pair", msg_ne)
         self.assertIn("saves ~$0.06/load", msg_ne)
 
+    def test_helios_hourly_and_15min_curves_and_unity_calibration(self) -> None:
+        now = datetime.datetime(2027, 1, 2, 7, 30, tzinfo=self.tz)
+        helios_hours = [
+            {"datetime": f"2027-01-02T{h:02d}:00:00-05:00", "hour": h, "kwh": kwh}
+            for h, kwh in ((9, 0.7), (10, 1.4), (11, 1.8), (12, 2.2), (13, 2.4), (14, 1.9), (15, 0.8))
+        ]
+        res_h = analyze_solcast_curve(
+            now_local=now,
+            detailed_slots=helios_hours,
+            raw_today_kwh=11.2,
+            raw_remaining_kwh=11.2,
+            raw_tomorrow_kwh=14.3,
+            actual_solar_today_kwh=0.0,
+            peak_time_fallback=None,
+            hourly_load_kwh=self.ledger["hourly_load_kwh"],
+            calibration_ratio=1.0,
+            calibrate_enabled=True,
+            appliance_avg_kwh={"dryer": 2.5, "washer": 0.25, "dishwasher": 0.94},
+            import_rate=0.41166,
+            effective_export_rate=0.41166,
+            forecast_provider="helios",
+        )
+        self.assertEqual(res_h["provider"], "helios")
+        self.assertAlmostEqual(res_h["calibration_factor"], 1.0, places=3)
+        self.assertAlmostEqual(res_h["calibrated_today_kwh"], 11.2, places=2)
+        self.assertIsNotNone(res_h["window_start_dt"])
+        self.assertGreater(res_h["daytime_surplus_remaining_kwh"], 5.0)
+        self.assertGreaterEqual(res_h["possible_laundry_loads"], 2)
+
+        helios_15m = [
+            {"datetime": f"2027-01-02T12:{m:02d}:00-05:00", "watts": 2400.0}
+            for m in (0, 15, 30, 45)
+        ] + [
+            {"datetime": f"2027-01-02T13:{m:02d}:00-05:00", "watts": 2400.0}
+            for m in (0, 15, 30, 45)
+        ]
+        res_15 = analyze_solcast_curve(
+            now_local=now,
+            detailed_slots=helios_15m,
+            raw_today_kwh=None,
+            raw_remaining_kwh=None,
+            raw_tomorrow_kwh=14.3,
+            actual_solar_today_kwh=0.0,
+            peak_time_fallback=None,
+            hourly_load_kwh=self.ledger["hourly_load_kwh"],
+            calibration_ratio=1.0,
+            calibrate_enabled=True,
+            forecast_provider="helios",
+        )
+        self.assertAlmostEqual(res_15["calibrated_remaining_kwh"], 4.8, places=2)
+        self.assertEqual(res_15["peak_kw"], 2.4)
+
+    def test_helios_calibration_defaults_to_1_0_independent_of_solcast(self) -> None:
+        self.assertAlmostEqual(self.ledger["helios_calibration"]["ratio"], 1.0, places=3)
+        self.assertAlmostEqual(self.ledger["solcast_calibration"]["ratio"], 0.85, places=3)
+        self.assertEqual(self.ledger["settings"]["forecast_provider"], "helios")
+
 
 if __name__ == "__main__":
     unittest.main()

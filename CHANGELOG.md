@@ -1,5 +1,15 @@
 # Changelog
 
+## v1.2.0 - 2027-01-02
+- **Native Helios Forecast Support (Default Primary Provider):**
+  - Switched default forecast provider to **Helios** (`sensor.helios_forecast_*`), which beat Solcast on 9 of 10 recent winter days (`0.89 kWh` vs `2.79 kWh` MAE raw / `1.95 kWh` calibrated).
+  - Retained **Solcast** as an automatic fallback and selectable option in **Configure** (Options Flow).
+  - Added independent `helios_calibration` ledger seeded at `1.00` (never inherits Solcast's `0.85` ratio).
+  - Added `forecast_provider` attribute on `sensor.passable_smart_energy_engine_calibrated_solar_forecast_today`.
+- **Bundled `passable-solar-flow-card` v2.2.0:**
+  - Updated default forecast entities to Helios and added native hourly curve extraction from Helios `attributes.hours` (and Solcast `detailedForecast`/`detailedHourly`) inside the Solar Forecast modal.
+  - Added forecast provider tooltip on the `Calibrated Today` row in the Smart Energy Engine modal box.
+
 ## v1.1.1 - 2027-01-02
 - Daily Solar Surplus notification now displays cycle energy use (`~2.8 kWh/pair`, `~0.9 kWh/load`) instead of misleading full retail cost (`~$1.13/pair`), and only appends dollar savings (`saves ~$0.17/pair`, `saves ~$0.06/load`) during Net-Export (Schedule Z) months when shifting actually reduces the electric bill.
 

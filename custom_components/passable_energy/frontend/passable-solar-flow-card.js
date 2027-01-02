@@ -1,6 +1,6 @@
 /**
  * Passable Solar Flow Card
- * Version: 2.1.0
+ * Version: 2.2.0
  * GitHub: https://github.com/GBear09/passable-smart-energy-engine
  *
  * Ultra-low-CPU Material 3 Expressive power flow card for Home Assistant.
@@ -188,10 +188,10 @@ class PassableSolarFlowCard extends LitElement {
       solar_power_entity: "sensor.my_home_solar_power",
       solar_today_entity: "sensor.my_home_solar_generated",
       solar_nameplate_entity: "sensor.span_panel_pv_nameplate_capacity",
-      solar_forecast_today_entity: "sensor.solcast_pv_forecast_forecast_today",
-      solar_forecast_remaining_entity: "sensor.solcast_pv_forecast_forecast_remaining_today",
-      solar_forecast_now_entity: "sensor.solcast_pv_forecast_power_now",
-      solar_forecast_tomorrow_entity: "sensor.solcast_pv_forecast_forecast_tomorrow",
+      solar_forecast_today_entity: "sensor.helios_forecast_energy_day_1",
+      solar_forecast_remaining_entity: "sensor.helios_forecast_energy_today_remaining",
+      solar_forecast_now_entity: "sensor.helios_forecast_power_now",
+      solar_forecast_tomorrow_entity: "sensor.helios_forecast_energy_day_2",
       battery_power_entity: "sensor.my_home_battery_power",
       battery_soc_entity: "sensor.my_home_percentage_charged",
       battery_capacity_kwh: 13.5,
@@ -1298,6 +1298,64 @@ class PassableSolarFlowCard extends LitElement {
       String(this._getState(solarEntity)?.attributes?.unit_of_measurement || "").toLowerCase().startsWith("w");
 
     const fetchForecast = async () => {
+      const populateHourlyFromEntity = (entityId, targetBins, dayStartMs, dayEndMs) => {
+        if (!entityId) return false;
+        const st = this._getState(entityId);
+        const attrs = st?.attributes;
+        if (!attrs) return false;
+        let found = false;
+        // Helios hourly format: attributes.hours = [{ datetime, hour, kwh }, ...]
+        if (Array.isArray(attrs.hours) && attrs.hours.length) {
+          for (const row of attrs.hours) {
+            if (!row || row.kwh === undefined || row.kwh === null) continue;
+            const val = Math.max(0, Number(row.kwh));
+            if (!Number.isFinite(val)) continue;
+            const h = Number.isInteger(row.hour) ? row.hour : new Date(row.datetime).getHours();
+            if (h >= 0 && h < 24) {
+              targetBins[h] += val;
+              found = true;
+            }
+          }
+          if (found) return true;
+        }
+        // Solcast format: detailedForecast / detailedHourly = [{ period_start, pv_estimate }, ...]
+        const scRows = attrs.detailedForecast || attrs.detailedHourly;
+        if (Array.isArray(scRows) && scRows.length >= 2) {
+          const t0 = new Date(scRows[0].period_start).getTime();
+          const t1 = new Date(scRows[1].period_start).getTime();
+          const slotHours =
+            Number.isFinite(t0) && Number.isFinite(t1) && t1 > t0 && (t1 - t0) / 3600000 <= 1.1
+              ? (t1 - t0) / 3600000
+              : 0.5;
+          for (const row of scRows) {
+            if (!row || row.pv_estimate === undefined || row.pv_estimate === null) continue;
+            const dt = new Date(row.period_start);
+            const t = dt.getTime();
+            if (Number.isNaN(t) || t < dayStartMs || t >= dayEndMs) continue;
+            const kwh = Math.max(0, Number(row.pv_estimate) * slotHours);
+            if (!Number.isFinite(kwh)) continue;
+            targetBins[dt.getHours()] += kwh;
+            found = true;
+          }
+          if (found) return true;
+        }
+        return false;
+      };
+
+      const gotToday = populateHourlyFromEntity(
+        this.config.solar_forecast_today_entity,
+        forecastToday,
+        startOfToday.getTime(),
+        startOfTomorrow.getTime()
+      );
+      const gotTomorrow = populateHourlyFromEntity(
+        this.config.solar_forecast_tomorrow_entity,
+        forecastTomorrow,
+        startOfTomorrow.getTime(),
+        endOfTomorrow.getTime()
+      );
+      if (gotToday && gotTomorrow) return;
+
       try {
         const res = await this.hass.callWS({ type: "energy/solar_forecast" });
         for (const entry of Object.values(res || {})) {
@@ -1307,9 +1365,9 @@ class PassableSolarFlowCard extends LitElement {
             const t = dt.getTime();
             if (Number.isNaN(t)) continue;
             const kw = Math.max(0, Number(wh) / 1000);
-            if (t >= startOfToday.getTime() && t < startOfTomorrow.getTime()) {
+            if (!gotToday && t >= startOfToday.getTime() && t < startOfTomorrow.getTime()) {
               forecastToday[dt.getHours()] += kw;
-            } else if (t >= startOfTomorrow.getTime() && t < endOfTomorrow.getTime()) {
+            } else if (!gotTomorrow && t >= startOfTomorrow.getTime() && t < endOfTomorrow.getTime()) {
               forecastTomorrow[dt.getHours()] += kw;
             }
           }
@@ -2365,6 +2423,10 @@ class PassableSolarFlowCard extends LitElement {
     const wStart = this._fmtIsoTimeShort(winStartSt?.state);
     const wEnd = this._fmtIsoTimeShort(winEndSt?.state);
     const calFactor = calFcSt?.attributes?.calibration_factor;
+    const calProvider = calFcSt?.attributes?.forecast_provider;
+    const calTitle = calProvider
+      ? `Provider: ${calProvider}${calFactor ? ` · Calibration factor: ${Math.round(Number(calFactor) * 100)}%` : ""}`
+      : "";
     const baseKwh = baseDailySt && _isValidNumber(baseDailySt.state) ? Number(baseDailySt.state) : null;
     const typKwh = typicalDailySt && _isValidNumber(typicalDailySt.state) ? Number(typicalDailySt.state) : null;
     const rawLaundry =
@@ -2388,7 +2450,7 @@ class PassableSolarFlowCard extends LitElement {
             ? html`<div class="engine-row"><span>Optimal Window</span><strong>${wStart} - ${wEnd}</strong></div>`
             : ""}
           ${calFcSt && _isValidNumber(calFcSt.state)
-            ? html`<div class="engine-row"><span>Calibrated Today</span><strong>${Number(calFcSt.state).toFixed(1)} kWh${calFactor ? ` (${Math.round(Number(calFactor) * 100)}%)` : ""}</strong></div>`
+            ? html`<div class="engine-row" title="${calTitle}"><span>Calibrated Today</span><strong>${Number(calFcSt.state).toFixed(1)} kWh${calFactor ? ` (${Math.round(Number(calFactor) * 100)}%)` : ""}</strong></div>`
             : ""}
           ${baseKwh !== null
             ? html`<div class="engine-row" title="Rolling 24-hour base home load excluding EV9, dryer, washer, and dishwasher"><span>Daily Home Base</span><strong>${baseKwh.toFixed(1)} kWh</strong></div>`
@@ -4039,10 +4101,10 @@ class PassableSolarFlowCardEditor extends LitElement {
             ${this._renderText("Solar Power Entity", "solar_power_entity", "sensor.my_home_solar_power")}
             ${this._renderText("Solar Today (kWh)", "solar_today_entity", "sensor.my_home_solar_generated")}
             ${this._renderText("Nameplate Capacity", "solar_nameplate_entity", "sensor.span_panel_pv_nameplate_capacity")}
-            ${this._renderText("Forecast Today", "solar_forecast_today_entity", "sensor.solcast_pv_forecast_forecast_today")}
-            ${this._renderText("Forecast Remaining", "solar_forecast_remaining_entity", "sensor.solcast_pv_forecast_forecast_remaining_today")}
-            ${this._renderText("Forecast Now", "solar_forecast_now_entity", "sensor.solcast_pv_forecast_power_now")}
-            ${this._renderText("Forecast Tomorrow", "solar_forecast_tomorrow_entity", "sensor.solcast_pv_forecast_forecast_tomorrow")}
+            ${this._renderText("Forecast Today", "solar_forecast_today_entity", "sensor.helios_forecast_energy_day_1")}
+            ${this._renderText("Forecast Remaining", "solar_forecast_remaining_entity", "sensor.helios_forecast_energy_today_remaining")}
+            ${this._renderText("Forecast Now", "solar_forecast_now_entity", "sensor.helios_forecast_power_now")}
+            ${this._renderText("Forecast Tomorrow", "solar_forecast_tomorrow_entity", "sensor.helios_forecast_energy_day_2")}
           `
         )}
 

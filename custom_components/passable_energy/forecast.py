@@ -45,6 +45,7 @@ def update_solcast_calibration(
     now_local: datetime.datetime,
     raw_solcast_today_kwh: float | None,
     actual_solar_today_kwh: float | None,
+    default_ratio: float = DEFAULT_SOLCAST_CALIBRATION_RATIO,
 ) -> bool:
     """Capture morning Solcast forecast and update rolling roof-calibration EMA once per day."""
     today_key = now_local.date().isoformat()
@@ -74,7 +75,7 @@ def update_solcast_calibration(
                 SOLCAST_CALIBRATION_MIN,
                 min(SOLCAST_CALIBRATION_MAX, actual_solar_today_kwh / float(m_fc)),
             )
-            prev = float(cal_state.get("ratio", DEFAULT_SOLCAST_CALIBRATION_RATIO))
+            prev = float(cal_state.get("ratio", default_ratio))
             alpha = 0.15
             new_ratio = round(
                 max(
@@ -109,6 +110,7 @@ def analyze_solcast_curve(
     appliance_avg_kwh: dict[str, float] | None = None,
     import_rate: float = 0.41166,
     effective_export_rate: float | None = None,
+    forecast_provider: str = "solcast",
 ) -> dict[str, Any]:
     """Compute calibrated solar totals, dynamic optimal appliance window, and load capacity."""
     tz = now_local.tzinfo or datetime.timezone.utc
@@ -130,23 +132,32 @@ def analyze_solcast_curve(
 
     today_date = now_local.date()
     parsed_slots: list[dict[str, Any]] = []
+    used_hourly_kwh = False
     if detailed_slots:
         for row in detailed_slots:
             if not isinstance(row, dict):
                 continue
-            dt = _parse_iso_dt(row.get("period_start"), tz)
+            dt = _parse_iso_dt(row.get("period_start") or row.get("datetime"), tz)
             if dt is None or dt.date() != today_date:
                 continue
             try:
-                est_kw = max(0.0, float(row.get("pv_estimate", 0.0)))
+                if "pv_estimate" in row and row.get("pv_estimate") is not None:
+                    est_kw = max(0.0, float(row["pv_estimate"]))
+                elif "kwh" in row and row.get("kwh") is not None:
+                    est_kw = max(0.0, float(row["kwh"]))
+                    used_hourly_kwh = True
+                elif "watts" in row and row.get("watts") is not None:
+                    est_kw = max(0.0, float(row["watts"]) / 1000.0)
+                else:
+                    continue
             except (TypeError, ValueError):
                 continue
             cal_kw = est_kw * factor
             parsed_slots.append({"start": dt, "raw_kw": est_kw, "cal_kw": cal_kw})
         parsed_slots.sort(key=lambda s: s["start"])
 
-    # Determine slot duration (0.5h for Solcast detailedForecast, 1.0h for detailedHourly)
-    slot_hours = 0.5
+    # Determine slot duration (0.25h Helios 15-min, 0.5h Solcast, 1.0h Helios hourly)
+    slot_hours = 1.0 if used_hourly_kwh else 0.5
     if len(parsed_slots) >= 2:
         diff_h = (parsed_slots[1]["start"] - parsed_slots[0]["start"]).total_seconds() / 3600.0
         if 0.2 <= diff_h <= 1.1:
@@ -281,6 +292,7 @@ def analyze_solcast_curve(
     )
 
     return {
+        "provider": forecast_provider,
         "calibration_factor": round(factor, 3),
         "calibrated_today_kwh": calibrated_today_kwh,
         "calibrated_remaining_kwh": calibrated_remaining_kwh,

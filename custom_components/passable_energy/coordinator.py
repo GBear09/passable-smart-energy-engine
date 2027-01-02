@@ -42,12 +42,18 @@ from .const import (
     CONF_DRYER_STATUS_ENTITY,
     CONF_EV_ENERGY_ENTITY,
     CONF_EV_POWER_ENTITY,
+    CONF_FORECAST_PROVIDER,
     CONF_GRID_EXPORTED_TODAY_ENTITY,
     CONF_GRID_IMPORTED_TODAY_ENTITY,
     CONF_GRID_POWER_FALLBACK,
     CONF_GRID_POWER_PRIMARY,
     CONF_GRID_SERVICES_ACTIVE_ENTITY,
     CONF_GRID_STATUS_ENTITY,
+    CONF_HELIOS_PEAK_TIME_ENTITY,
+    CONF_HELIOS_POWER_NOW_ENTITY,
+    CONF_HELIOS_REMAINING_ENTITY,
+    CONF_HELIOS_TODAY_ENTITY,
+    CONF_HELIOS_TOMORROW_ENTITY,
     CONF_HOME_ENERGY_DAILY_ENTITY,
     CONF_HOME_POWER_FALLBACK,
     CONF_HOME_POWER_PRIMARY,
@@ -91,12 +97,19 @@ from .const import (
     DEFAULT_EV_START_WATTS,
     DEFAULT_EV_STOP_HOLD_SECONDS,
     DEFAULT_EV_STOP_WATTS,
+    DEFAULT_FORECAST_PROVIDER,
     DEFAULT_GRID_EXPORTED_TODAY_ENTITY,
     DEFAULT_GRID_IMPORTED_TODAY_ENTITY,
     DEFAULT_GRID_POWER_FALLBACK,
     DEFAULT_GRID_POWER_PRIMARY,
     DEFAULT_GRID_SERVICES_ACTIVE_ENTITY,
     DEFAULT_GRID_STATUS_ENTITY,
+    DEFAULT_HELIOS_CALIBRATION_RATIO,
+    DEFAULT_HELIOS_PEAK_TIME_ENTITY,
+    DEFAULT_HELIOS_POWER_NOW_ENTITY,
+    DEFAULT_HELIOS_REMAINING_ENTITY,
+    DEFAULT_HELIOS_TODAY_ENTITY,
+    DEFAULT_HELIOS_TOMORROW_ENTITY,
     DEFAULT_HOME_ENERGY_DAILY_ENTITY,
     DEFAULT_HOME_POWER_FALLBACK,
     DEFAULT_HOME_POWER_PRIMARY,
@@ -736,6 +749,65 @@ class PassableEnergyCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             })
             return False
 
+    def _resolve_forecast_inputs(
+        self, preferred_provider: str
+    ) -> tuple[str, float | None, float | None, float | None, str | None, list[dict[str, Any]] | None]:
+        """Read preferred forecast provider (Helios or Solcast) with automatic fallback."""
+
+        def _read_helios() -> tuple[float | None, float | None, float | None, str | None, list[dict[str, Any]] | None]:
+            h_today_eid = self._cfg(CONF_HELIOS_TODAY_ENTITY, DEFAULT_HELIOS_TODAY_ENTITY)
+            h_today = self._read_float(h_today_eid)
+            h_rem = self._read_float(self._cfg(CONF_HELIOS_REMAINING_ENTITY, DEFAULT_HELIOS_REMAINING_ENTITY))
+            h_tmrw = self._read_float(self._cfg(CONF_HELIOS_TOMORROW_ENTITY, DEFAULT_HELIOS_TOMORROW_ENTITY))
+            h_peak_st = self.hass.states.get(
+                self._cfg(CONF_HELIOS_PEAK_TIME_ENTITY, DEFAULT_HELIOS_PEAK_TIME_ENTITY)
+            )
+            h_peak = h_peak_st.state if h_peak_st else None
+            h_st = self.hass.states.get(h_today_eid)
+            slots: list[dict[str, Any]] | None = None
+            if h_st and h_st.attributes and h_st.attributes.get("hours"):
+                slots = h_st.attributes.get("hours")
+            else:
+                pnow_st = self.hass.states.get(
+                    self._cfg(CONF_HELIOS_POWER_NOW_ENTITY, DEFAULT_HELIOS_POWER_NOW_ENTITY)
+                )
+                if pnow_st and pnow_st.attributes and pnow_st.attributes.get("forecast"):
+                    slots = pnow_st.attributes.get("forecast")
+            return h_today, h_rem, h_tmrw, h_peak, slots
+
+        def _read_solcast() -> tuple[float | None, float | None, float | None, str | None, list[dict[str, Any]] | None]:
+            sc_today_eid = self._cfg(CONF_SOLCAST_TODAY_ENTITY, DEFAULT_SOLCAST_TODAY_ENTITY)
+            s_today = self._read_float(sc_today_eid)
+            s_rem = self._read_float(self._cfg(CONF_SOLCAST_REMAINING_ENTITY, DEFAULT_SOLCAST_REMAINING_ENTITY))
+            s_tmrw = self._read_float(self._cfg(CONF_SOLCAST_TOMORROW_ENTITY, DEFAULT_SOLCAST_TOMORROW_ENTITY))
+            s_peak_st = self.hass.states.get(
+                self._cfg(CONF_SOLCAST_PEAK_TIME_ENTITY, DEFAULT_SOLCAST_PEAK_TIME_ENTITY)
+            )
+            s_peak = s_peak_st.state if s_peak_st else None
+            sc_st = self.hass.states.get(sc_today_eid)
+            slots = None
+            if sc_st and sc_st.attributes:
+                slots = sc_st.attributes.get("detailedForecast") or sc_st.attributes.get("detailedHourly")
+            return s_today, s_rem, s_tmrw, s_peak, slots
+
+        pref = preferred_provider.lower().strip()
+        if pref == "solcast":
+            s_data = _read_solcast()
+            if s_data[0] is not None:
+                return ("solcast", *s_data)
+            h_data = _read_helios()
+            if h_data[0] is not None:
+                return ("helios", *h_data)
+            return ("solcast", *s_data)
+
+        h_data = _read_helios()
+        if h_data[0] is not None:
+            return ("helios", *h_data)
+        s_data = _read_solcast()
+        if s_data[0] is not None:
+            return ("solcast", *s_data)
+        return ("helios", *h_data)
+
     def _update_billing_cycle_and_hourly_load(
         self,
         now_local: datetime.datetime,
@@ -971,23 +1043,35 @@ class PassableEnergyCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             ):
                 self.storage.mark_dirty()
 
-        # 7. Solcast curve calibration & optimal window analysis
-        sc_today_eid = self._cfg(CONF_SOLCAST_TODAY_ENTITY, DEFAULT_SOLCAST_TODAY_ENTITY)
-        raw_today = self._read_float(sc_today_eid)
-        raw_rem = self._read_float(self._cfg(CONF_SOLCAST_REMAINING_ENTITY, DEFAULT_SOLCAST_REMAINING_ENTITY))
-        raw_tmrw = self._read_float(self._cfg(CONF_SOLCAST_TOMORROW_ENTITY, DEFAULT_SOLCAST_TOMORROW_ENTITY))
-        peak_fallback_st = self.hass.states.get(
-            self._cfg(CONF_SOLCAST_PEAK_TIME_ENTITY, DEFAULT_SOLCAST_PEAK_TIME_ENTITY)
+        # 7. Forecast curve calibration & optimal window analysis (Helios primary, Solcast fallback)
+        preferred_provider = str(
+            self._cfg(
+                CONF_FORECAST_PROVIDER,
+                settings.get("forecast_provider", DEFAULT_FORECAST_PROVIDER),
+            )
         )
-        peak_fallback = peak_fallback_st.state if peak_fallback_st else None
+        (
+            active_provider,
+            raw_today,
+            raw_rem,
+            raw_tmrw,
+            peak_fallback,
+            detailed_slots,
+        ) = self._resolve_forecast_inputs(preferred_provider)
 
-        sc_st = self.hass.states.get(sc_today_eid)
-        detailed_slots = None
-        if sc_st and sc_st.attributes:
-            detailed_slots = sc_st.attributes.get("detailedForecast") or sc_st.attributes.get("detailedHourly")
+        if active_provider == "helios":
+            cal_state = self.storage.data.setdefault(
+                "helios_calibration",
+                {"ratio": DEFAULT_HELIOS_CALIBRATION_RATIO, "samples": 0},
+            )
+            default_ratio = DEFAULT_HELIOS_CALIBRATION_RATIO
+        else:
+            cal_state = self.storage.data["solcast_calibration"]
+            default_ratio = 0.85
 
-        cal_state = self.storage.data["solcast_calibration"]
-        if update_solcast_calibration(cal_state, now_local, raw_today, solar_today):
+        if update_solcast_calibration(
+            cal_state, now_local, raw_today, solar_today, default_ratio=default_ratio
+        ):
             self.storage.mark_dirty()
 
         forecast_data = analyze_solcast_curve(
@@ -999,13 +1083,14 @@ class PassableEnergyCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             actual_solar_today_kwh=solar_today,
             peak_time_fallback=peak_fallback,
             hourly_load_kwh=self.storage.data["hourly_load_kwh"],
-            calibration_ratio=float(cal_state.get("ratio", 0.85)),
+            calibration_ratio=float(cal_state.get("ratio", default_ratio)),
             calibrate_enabled=bool(settings.get("calibrate_solcast_forecast", True)),
             appliance_avg_kwh={
                 k: float(v.get("avg_kwh", 1.0)) for k, v in app_ledger.items()
             },
             import_rate=tariff_data["import_rate"],
             effective_export_rate=tariff_data["effective_export_rate"],
+            forecast_provider=active_provider,
         )
 
         # 8. Financial Powerwall mode evaluation & guarded actuation

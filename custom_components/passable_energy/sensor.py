@@ -120,6 +120,7 @@ SENSORS: tuple[EnergySensorDescription, ...] = (
         icon="mdi:solar-power",
         value_fn=lambda d: d["forecast"]["calibrated_today_kwh"],
         attrs_fn=lambda d: {
+            "forecast_provider": d["forecast"]["provider"],
             "calibration_factor": d["forecast"]["calibration_factor"],
             "peak_kw": d["forecast"]["peak_kw"],
             "calibrated_curve": d["forecast"]["calibrated_curve"],

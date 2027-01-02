@@ -16,8 +16,12 @@ from .const import (
     CONF_BATTERY_POWER_PRIMARY,
     CONF_BATTERY_SOC_PRIMARY,
     CONF_EV_POWER_ENTITY,
+    CONF_FORECAST_PROVIDER,
     CONF_GRID_POWER_PRIMARY,
     CONF_GRID_STATUS_ENTITY,
+    CONF_HELIOS_REMAINING_ENTITY,
+    CONF_HELIOS_TODAY_ENTITY,
+    CONF_HELIOS_TOMORROW_ENTITY,
     CONF_HOME_POWER_PRIMARY,
     CONF_OPENEI_API_KEY,
     CONF_PV_POWER_PRIMARY,
@@ -31,8 +35,12 @@ from .const import (
     DEFAULT_BATTERY_POWER_PRIMARY,
     DEFAULT_BATTERY_SOC_PRIMARY,
     DEFAULT_EV_POWER_ENTITY,
+    DEFAULT_FORECAST_PROVIDER,
     DEFAULT_GRID_POWER_PRIMARY,
     DEFAULT_GRID_STATUS_ENTITY,
+    DEFAULT_HELIOS_REMAINING_ENTITY,
+    DEFAULT_HELIOS_TODAY_ENTITY,
+    DEFAULT_HELIOS_TOMORROW_ENTITY,
     DEFAULT_HOME_POWER_PRIMARY,
     DEFAULT_PV_POWER_PRIMARY,
     DEFAULT_SOLCAST_REMAINING_ENTITY,
@@ -86,6 +94,26 @@ class PassableEnergyConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     CONF_EV_POWER_ENTITY, default=DEFAULT_EV_POWER_ENTITY
                 ): selector.EntitySelector(selector.EntitySelectorConfig(domain="sensor")),
                 vol.Optional(
+                    CONF_FORECAST_PROVIDER, default=DEFAULT_FORECAST_PROVIDER
+                ): selector.SelectSelector(
+                    selector.SelectSelectorConfig(
+                        options=[
+                            {"value": "helios", "label": "Helios Forecast (Recommended)"},
+                            {"value": "solcast", "label": "Solcast PV Forecast"},
+                        ],
+                        mode=selector.SelectSelectorMode.DROPDOWN,
+                    )
+                ),
+                vol.Optional(
+                    CONF_HELIOS_TODAY_ENTITY, default=DEFAULT_HELIOS_TODAY_ENTITY
+                ): selector.EntitySelector(selector.EntitySelectorConfig(domain="sensor")),
+                vol.Optional(
+                    CONF_HELIOS_REMAINING_ENTITY, default=DEFAULT_HELIOS_REMAINING_ENTITY
+                ): selector.EntitySelector(selector.EntitySelectorConfig(domain="sensor")),
+                vol.Optional(
+                    CONF_HELIOS_TOMORROW_ENTITY, default=DEFAULT_HELIOS_TOMORROW_ENTITY
+                ): selector.EntitySelector(selector.EntitySelectorConfig(domain="sensor")),
+                vol.Optional(
                     CONF_SOLCAST_TODAY_ENTITY, default=DEFAULT_SOLCAST_TODAY_ENTITY
                 ): selector.EntitySelector(selector.EntitySelectorConfig(domain="sensor")),
                 vol.Optional(
@@ -118,15 +146,36 @@ class PassableEnergyOptionsFlow(config_entries.OptionsFlow):
     ) -> FlowResult:
         if user_input is not None:
             coord = self.hass.data.get(DOMAIN, {}).get(self._config_entry.entry_id)
-            if coord and CONF_SUPPLY_MODE in user_input:
-                coord.storage.data["settings"]["supply_mode"] = user_input[CONF_SUPPLY_MODE]
-                coord.storage.mark_dirty()
-                await coord.storage.async_save(force=True)
+            if coord:
+                changed = False
+                if CONF_SUPPLY_MODE in user_input:
+                    coord.storage.data["settings"]["supply_mode"] = user_input[CONF_SUPPLY_MODE]
+                    changed = True
+                if CONF_FORECAST_PROVIDER in user_input:
+                    coord.storage.data["settings"]["forecast_provider"] = user_input[
+                        CONF_FORECAST_PROVIDER
+                    ]
+                    changed = True
+                if changed:
+                    coord.storage.mark_dirty()
+                    await coord.storage.async_save(force=True)
             return self.async_create_entry(title="", data=user_input)
 
         opts = {**self._config_entry.data, **self._config_entry.options}
         schema = vol.Schema(
             {
+                vol.Optional(
+                    CONF_FORECAST_PROVIDER,
+                    default=opts.get(CONF_FORECAST_PROVIDER, DEFAULT_FORECAST_PROVIDER),
+                ): selector.SelectSelector(
+                    selector.SelectSelectorConfig(
+                        options=[
+                            {"value": "helios", "label": "Helios Forecast (Recommended)"},
+                            {"value": "solcast", "label": "Solcast PV Forecast"},
+                        ],
+                        mode=selector.SelectSelectorMode.DROPDOWN,
+                    )
+                ),
                 vol.Optional(
                     CONF_SUPPLY_MODE,
                     default=opts.get(CONF_SUPPLY_MODE, "municipal_fixed"),
